@@ -16,6 +16,8 @@ struct InstagramUser {
     bool followedByViewer = false; // true if you follow them
     bool followsViewer = false;    // true if they follow you
     std::string relationship = "unknown"; // "not_following_back", "mutual", "fan"
+    long long followerCount = -1;  // -1 if unknown / not populated
+    long long followingCount = -1; // -1 if unknown / not populated
 
     bool operator<(const InstagramUser& other) const {
         std::string a = username;

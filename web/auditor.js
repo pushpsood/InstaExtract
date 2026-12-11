@@ -1,13 +1,18 @@
 /**
  * InstaExtract In-Browser Standalone Auditor
  * Self-contained extraction engine designed to run directly on instagram.com
- * Immune to CSP, CORS, and bot bans.
+ * Supports:
+ * - Auditing logged-in viewer account
+ * - Auditing ANY specified username on request
+ * - Anti-bot safe limit controls (up to max 10,000 followers and following)
+ * - Safe residential pacing (jitter + reading pauses + rate-limit backoff)
+ * - Zero CSP & CORS issues (transfers via window.name & postMessage)
  */
 (async function() {
   // Prevent duplicate instances
-  if (document.getElementById('instaextract-hud')) {
-    alert('InstaExtract is already running! Check the bottom-right corner of your screen.');
-    return;
+  const existingHud = document.getElementById('instaextract-hud');
+  if (existingHud) {
+    existingHud.remove();
   }
 
   // Verify hostname
@@ -15,6 +20,11 @@
     alert('Please open https://www.instagram.com where you are logged in, then run this script or bookmarklet!');
     return;
   }
+
+  const MAX_ALLOWED_LIMIT = 10000;
+  const config = window.INSTA_AUDIT_CONFIG || {};
+  let targetLimit = Math.min(Math.max(parseInt(config.limit || 2500, 10), 100), MAX_ALLOWED_LIMIT);
+  let preconfiguredTarget = config.targetUser ? String(config.targetUser).replace(/^@+/, '').trim() : '';
 
   // 1. Inject Floating HUD
   const hud = document.createElement('div');
@@ -24,35 +34,63 @@
     'bottom: 24px',
     'right: 24px',
     'z-index: 2147483647',
-    'width: 380px',
+    'width: 390px',
+    'max-height: 90vh',
+    'overflow-y: auto',
     'background: #161b22',
     'color: #f0f6fc',
     'border: 1px solid #30363d',
     'border-radius: 14px',
-    'padding: 20px',
+    'padding: 18px',
     'font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
     'box-shadow: 0 16px 48px rgba(0,0,0,0.85)',
-    'font-size: 14px',
-    'line-height: 1.5'
+    'font-size: 13.5px',
+    'line-height: 1.5',
+    'box-sizing: border-box'
   ].join(';');
 
   hud.innerHTML = `
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
       <div style="display:flex; align-items:center; gap:8px;">
         <span style="font-size:18px;">⚡</span>
-        <strong style="font-size:16px; background:linear-gradient(45deg,#f09433,#dc2743,#bc1888);-webkit-background-clip:text;-webkit-text-fill-color:transparent;">InstaExtract</strong>
+        <strong style="font-size:16px; background:linear-gradient(45deg,#f09433,#dc2743,#bc1888);-webkit-background-clip:text;-webkit-text-fill-color:transparent;">InstaExtract Auditor</strong>
       </div>
       <button id="ie-close-btn" style="background:none; border:none; color:#8b949e; font-size:20px; cursor:pointer; line-height:1;" title="Close">&times;</button>
     </div>
-    <div id="ie-status" style="font-weight:600; color:#58a6ff; margin-bottom:6px;">Initializing audit...</div>
-    <div id="ie-substatus" style="color:#8b949e; font-size:12px; margin-bottom:12px;">Reading session context...</div>
-    <div style="height:8px; background:#21262d; border-radius:99px; overflow:hidden; margin-bottom:14px;">
+
+    <!-- On-Demand Profile Target Selection Panel -->
+    <div id="ie-target-panel" style="background:#0d1117; border:1px solid #30363d; border-radius:10px; padding:12px; margin-bottom:14px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+        <span style="font-weight:700; color:#58a6ff; font-size:12px;">🎯 AUDIT TARGET &amp; SAFETY LIMIT:</span>
+        <span id="ie-limit-badge" style="background:rgba(88,166,255,0.15); color:#58a6ff; font-size:10.5px; padding:2px 7px; border-radius:4px; font-weight:700; border:1px solid rgba(88,166,255,0.3);">Max ${targetLimit.toLocaleString()}</span>
+      </div>
+      <div style="display:flex; gap:6px; margin-bottom:8px;">
+        <input type="text" id="ie-target-input" placeholder="Your account or enter @username..." style="flex:1; background:#161b22; color:#f0f6fc; border:1px solid #30363d; border-radius:6px; padding:7px 10px; font-size:12px; outline:none;" value="${preconfiguredTarget ? '@' + preconfiguredTarget : ''}">
+        <button id="ie-start-btn" style="background:linear-gradient(45deg,#f09433,#dc2743); color:white; border:none; border-radius:6px; padding:7px 12px; font-weight:700; cursor:pointer; font-size:12px; white-space:nowrap;">Audit Profile</button>
+      </div>
+      <div style="display:flex; justify-content:space-between; align-items:center; font-size:11.5px; color:#8b949e;">
+        <span>Safety Limit:</span>
+        <select id="ie-limit-select" style="background:#161b22; color:#c9d1d9; border:1px solid #30363d; border-radius:4px; padding:2px 6px; font-size:11px; cursor:pointer;">
+          <option value="1000"${targetLimit === 1000 ? ' selected' : ''}>🛡️ Safe (1k accounts)</option>
+          <option value="2500"${targetLimit === 2500 ? ' selected' : ''}>🛡️ Balanced (2.5k accounts)</option>
+          <option value="5000"${targetLimit === 5000 ? ' selected' : ''}>⚠️ Extended (5k accounts)</option>
+          <option value="10000"${targetLimit === 10000 ? ' selected' : ''}>🚨 Max Limit (10k accounts)</option>
+        </select>
+      </div>
+    </div>
+
+    <div id="ie-status" style="font-weight:600; color:#58a6ff; margin-bottom:4px;">Initializing audit...</div>
+    <div id="ie-substatus" style="color:#8b949e; font-size:11.5px; margin-bottom:10px;">Reading session context...</div>
+    
+    <div style="height:7px; background:#21262d; border-radius:99px; overflow:hidden; margin-bottom:12px;">
       <div id="ie-progress" style="width:0%; height:100%; background:linear-gradient(45deg,#f09433,#dc2743,#bc1888); transition:width 0.3s ease;"></div>
     </div>
-    <div id="ie-action-container" style="display:none; margin-bottom:14px;"></div>
-    <div style="font-size:11px; color:#8b949e; display:flex; justify-content:space-between; border-top:1px solid #30363d; padding-top:10px;">
-      <span>🔒 100% Client-Side (No Passwords)</span>
-      <span>🏡 Residential Paced</span>
+
+    <div id="ie-action-container" style="display:none; margin-bottom:12px;"></div>
+
+    <div style="font-size:11px; color:#8b949e; display:flex; justify-content:space-between; border-top:1px solid #30363d; padding-top:8px;">
+      <span>🔒 100% Client-Side</span>
+      <span>🛡️ Anti-Bot Paced (Max 10k)</span>
     </div>
   `;
   document.body.appendChild(hud);
@@ -62,11 +100,22 @@
   const progressEl = document.getElementById('ie-progress');
   const actionContainer = document.getElementById('ie-action-container');
   const closeBtn = document.getElementById('ie-close-btn');
+  const targetInput = document.getElementById('ie-target-input');
+  const startBtn = document.getElementById('ie-start-btn');
+  const limitSelect = document.getElementById('ie-limit-select');
+  const limitBadge = document.getElementById('ie-limit-badge');
 
   let isAborted = false;
+  let isRunning = false;
+
   closeBtn.onclick = () => {
     isAborted = true;
     hud.remove();
+  };
+
+  limitSelect.onchange = () => {
+    targetLimit = parseInt(limitSelect.value, 10);
+    limitBadge.innerText = `Max ${targetLimit.toLocaleString()}`;
   };
 
   const sleep = (ms) => new Promise(res => setTimeout(res, ms));
@@ -83,11 +132,9 @@
     let fullName = '';
     let profilePicUrl = '';
 
-    // 1. Check ds_user_id cookie
     const m = document.cookie.match(/ds_user_id=([0-9]+)/);
     if (m && m[1]) userId = m[1];
 
-    // 2. Try window._sharedData
     try {
       if (window._sharedData && window._sharedData.config) {
         if (window._sharedData.config.viewerId) userId = userId || String(window._sharedData.config.viewerId);
@@ -99,7 +146,6 @@
       }
     } catch(e) {}
 
-    // 3. Try /api/v1/accounts/current_user/?edit=true
     try {
       const res = await fetch('/api/v1/accounts/current_user/?edit=true', {
         headers: {
@@ -120,7 +166,6 @@
       }
     } catch(e) {}
 
-    // 4. Try scanning DOM links for profile link
     if (!username) {
       try {
         const links = Array.from(document.querySelectorAll('a[href^="/"]'));
@@ -138,7 +183,6 @@
       } catch(e) {}
     }
 
-    // 5. Try scanning script tags for actor/viewer data
     if (!userId || !username) {
       const scripts = Array.from(document.querySelectorAll('script'));
       for (const s of scripts) {
@@ -154,7 +198,6 @@
       }
     }
 
-    // 6. If userId found but not username or fullName, fetch /api/v1/users/{userId}/info/
     if (userId && !username) {
       try {
         const res = await fetch(`/api/v1/users/${userId}/info/`, {
@@ -176,53 +219,82 @@
       } catch(e) {}
     }
 
-    // 7. Prompt fallback
-    if (!userId) {
-      const promptUsername = prompt('InstaExtract: Could not auto-detect your user ID. Please enter your Instagram username:');
-      if (promptUsername && promptUsername.trim()) {
-        username = promptUsername.trim();
-        try {
-          const res = await fetch(`/api/v1/users/web_profile_info/?username=${encodeURIComponent(username)}`, {
-            headers: { 'x-ig-app-id': '936619743392459', 'x-csrftoken': csrf }
-          });
-          if (res.ok) {
-            const d = await res.json();
-            if (d && d.data && d.data.user) {
-              userId = String(d.data.user.id || '');
-              fullName = d.data.user.full_name || '';
-              profilePicUrl = d.data.user.profile_pic_url || '';
-            }
-          }
-        } catch(e) {}
-      }
-    }
-
     return { userId, username, fullName, profilePicUrl };
   }
 
-  const csrf = getCsrfToken();
-  if (!csrf) {
-    statusEl.innerText = '❌ Authentication Error';
-    substatusEl.innerText = 'Could not find csrftoken cookie. Please make sure you are logged in to instagram.com!';
-    return;
+  // 3. Resolve Target Profile by Username
+  async function resolveTargetProfile(targetUsername, csrf) {
+    const cleanUser = String(targetUsername || '').replace(/^@+/, '').trim().toLowerCase();
+    if (!cleanUser) return null;
+
+    statusEl.innerText = `Resolving @${cleanUser}...`;
+    substatusEl.innerText = 'Checking profile privacy & follower counts...';
+
+    // Try web_profile_info
+    try {
+      const res = await fetch(`/api/v1/users/web_profile_info/?username=${encodeURIComponent(cleanUser)}`, {
+        headers: {
+          'x-csrftoken': csrf,
+          'x-ig-app-id': '936619743392459',
+          'x-asbd-id': '129477',
+          'x-requested-with': 'XMLHttpRequest'
+        }
+      });
+
+      if (res.ok) {
+        const d = await res.json();
+        const u = d.data?.user;
+        if (u) {
+          return {
+            userId: String(u.id || u.pk),
+            username: u.username || cleanUser,
+            fullName: u.full_name || '',
+            isPrivate: !!u.is_private,
+            isVerified: !!u.is_verified,
+            profilePicUrl: u.profile_pic_url || '',
+            followersCount: u.edge_followed_by?.count || 0,
+            followingCount: u.edge_follow?.count || 0
+          };
+        }
+      }
+    } catch(e) {}
+
+    // Fallback: fetch HTML SSR payload
+    try {
+      const hRes = await fetch(`/${encodeURIComponent(cleanUser)}/`);
+      if (hRes.ok) {
+        const html = await hRes.text();
+        const idMatch = html.match(/"profile_id":"([0-9]+)"/) ||
+                        html.match(/"id":"([0-9]{5,20})"/) ||
+                        html.match(/"props":\{[^}]*"id":"([0-9]+)"/);
+        if (idMatch && idMatch[1]) {
+          const isPriv = html.includes('"is_private":true');
+          const isVer = html.includes('"is_verified":true');
+          return {
+            userId: idMatch[1],
+            username: cleanUser,
+            fullName: '',
+            isPrivate: isPriv,
+            isVerified: isVer,
+            profilePicUrl: '',
+            followersCount: 0,
+            followingCount: 0
+          };
+        }
+      }
+    } catch(e) {}
+
+    return null;
   }
 
-  statusEl.innerText = 'Resolving user profile...';
-  const viewer = await resolveViewer(csrf);
-  if (!viewer.userId) {
-    statusEl.innerText = '❌ Login session not found';
-    substatusEl.innerText = 'Please ensure you are fully logged into instagram.com and refresh.';
-    return;
-  }
-  const userId = viewer.userId;
-
-  // 3. Helper to fetch paginated friendships
-  async function fetchAll(type, userId, csrf) {
+  // 4. Helper to fetch paginated friendships with Anti-Bot Pacing & Max 10k Limit
+  async function fetchAll(type, userId, csrf, limit) {
     const users = [];
     let maxId = '';
     let pageCount = 0;
+    const actualLimit = Math.min(Math.max(limit || 2500, 50), MAX_ALLOWED_LIMIT);
 
-    while (true) {
+    while (users.length < actualLimit) {
       if (isAborted) throw new Error('Audit cancelled by user.');
       pageCount++;
 
@@ -233,34 +305,53 @@
       if (maxId) url += `&max_id=${encodeURIComponent(maxId)}`;
 
       statusEl.innerText = `Fetching ${type === 'followers' ? 'Followers' : 'Following'}...`;
-      substatusEl.innerText = `Collected ${users.length} ${type} (Page ${pageCount})...`;
+      substatusEl.innerText = `Collected ${users.length} of ${actualLimit.toLocaleString()} max ${type} (Page ${pageCount})...`;
 
-      const res = await fetch(url, {
-        headers: {
-          'x-csrftoken': csrf,
-          'x-ig-app-id': '936619743392459',
-          'x-asbd-id': '129477',
-          'x-requested-with': 'XMLHttpRequest'
-        }
-      });
+      let res;
+      try {
+        res = await fetch(url, {
+          headers: {
+            'x-csrftoken': csrf,
+            'x-ig-app-id': '936619743392459',
+            'x-asbd-id': '129477',
+            'x-requested-with': 'XMLHttpRequest'
+          }
+        });
+      } catch(netErr) {
+        substatusEl.innerText = `Network retry in 3s (${netErr.message})...`;
+        await sleep(3000);
+        continue;
+      }
 
       if (!res.ok) {
         if (res.status === 429) {
-          substatusEl.innerText = 'Rate limited. Pausing 10s before residential retry...';
-          await sleep(10000);
+          for (let sec = 30; sec > 0; sec--) {
+            if (isAborted) throw new Error('Audit cancelled by user.');
+            substatusEl.innerText = `⚠️ Rate limit detected. Cooldown pause: ${sec}s to avoid Instagram bot detection...`;
+            await sleep(1000);
+          }
           continue;
         }
+
         let errDetails = '';
         try {
           const errData = await res.json();
           if (errData && errData.message) errDetails = ` (${errData.message})`;
         } catch(e) {}
+
+        if (res.status === 400 && users.length > 0) {
+          // If we already collected a good batch, don't fail the whole audit
+          console.warn(`[InstaExtract] Page ${pageCount} ended with HTTP 400. Stopping fetch safely.`);
+          break;
+        }
+
         throw new Error(`Failed to fetch ${type}: HTTP ${res.status}${errDetails}`);
       }
 
       const data = await res.json();
       const list = data.users || [];
       for (const u of list) {
+        if (users.length >= actualLimit) break;
         users.push({
           username: u.username,
           pk: String(u.pk),
@@ -269,199 +360,305 @@
           isVerified: !!u.is_verified,
           profilePicUrl: u.profile_pic_url || '',
           hasAnonymousProfilePicture: !!u.has_anonymous_profile_picture,
-          latestReelMedia: u.latest_reel_media || 0
+          latestReelMedia: u.latest_reel_media || 0,
+          followerCount: u.follower_count || u.followerCount || -1,
+          followingCount: u.following_count || u.followingCount || -1
         });
       }
 
-      if (type === 'followers') {
-        progressEl.style.width = '25%';
-      } else {
-        progressEl.style.width = '65%';
-      }
+      // Progress bar updates
+      const pct = type === 'followers'
+        ? Math.min(Math.round((users.length / actualLimit) * 45), 45)
+        : 45 + Math.min(Math.round((users.length / actualLimit) * 45), 45);
+      progressEl.style.width = pct + '%';
 
-      if (!data.next_max_id) break;
+      if (!data.next_max_id || users.length >= actualLimit) break;
       maxId = data.next_max_id;
 
-      // Humanized jitter pause (1.2s - 2.2s)
-      const delay = Math.floor(Math.random() * 1000) + 1200;
-      await sleep(delay);
+      // Anti-bot humanized jitter pause (1.4s - 2.5s)
+      const delay = Math.floor(Math.random() * 1100) + 1400;
+      if (pageCount % 8 === 0) {
+        // Periodic reading pause every 8 pages to look like authentic human behavior
+        substatusEl.innerText = `Human pacing pause (3.5s) to prevent Meta automation detection...`;
+        await sleep(3500);
+      } else {
+        await sleep(delay);
+      }
     }
 
     return users;
   }
 
-  try {
-    // 4. Fetch Followers and Following
-    const followers = await fetchAll('followers', userId, csrf);
-    progressEl.style.width = '50%';
-    await sleep(1500);
+  // 5. Main Execution Function
+  async function runAudit(targetUserOverride) {
+    if (isRunning) return;
+    isRunning = true;
+    isAborted = false;
+    actionContainer.style.display = 'none';
+    progressEl.style.width = '5%';
 
-    const following = await fetchAll('following', userId, csrf);
-    progressEl.style.width = '85%';
-
-    // 5. Relational Analysis
-    statusEl.innerText = 'Analyzing relationships...';
-    substatusEl.innerText = `Comparing ${followers.length} followers vs ${following.length} following...`;
-
-    const followerMap = new Map();
-    followers.forEach(u => followerMap.set(u.username.toLowerCase(), u));
-
-    const followingMap = new Map();
-    following.forEach(u => followingMap.set(u.username.toLowerCase(), u));
-
-    const mutuals = [];
-    const notFollowingBack = [];
-    const fans = [];
-
-    // Analyze Following
-    following.forEach(u => {
-      const lower = u.username.toLowerCase();
-      u.followedByViewer = true;
-      if (followerMap.has(lower)) {
-        u.followsViewer = true;
-        u.relationship = 'mutual';
-        mutuals.push(u);
-      } else {
-        u.followsViewer = false;
-        u.relationship = 'not_following_back';
-        notFollowingBack.push(u);
-      }
-    });
-
-    // Analyze Fans (Followers you do not follow)
-    followers.forEach(u => {
-      const lower = u.username.toLowerCase();
-      u.followsViewer = true;
-      if (!followingMap.has(lower)) {
-        u.followedByViewer = false;
-        u.relationship = 'fan';
-        fans.push(u);
-      } else {
-        u.followedByViewer = true;
-        u.relationship = 'mutual';
-      }
-    });
-
-    // Unified list
-    const uniqueUsers = new Map();
-    const addUser = (u) => {
-      const l = u.username.toLowerCase();
-      if (!uniqueUsers.has(l)) uniqueUsers.set(l, { ...u });
-      else {
-        const existing = uniqueUsers.get(l);
-        if (u.followedByViewer) existing.followedByViewer = true;
-        if (u.followsViewer) existing.followsViewer = true;
-        if (u.relationship) existing.relationship = u.relationship;
-      }
-    };
-
-    mutuals.forEach(addUser);
-    notFollowingBack.forEach(addUser);
-    fans.forEach(addUser);
-
-    const analyzedUsers = Array.from(uniqueUsers.values());
-
-    const activeUsername = viewer.username || (viewer.userId ? `user_${viewer.userId}` : 'personal_account');
-    const resultDataset = {
-      account: {
-        username: activeUsername,
-        fullName: viewer.fullName || '',
-        profilePicUrl: viewer.profilePicUrl || '',
-        isSampleDemo: false
-      },
-      stats: {
-        notFollowingBack: notFollowingBack.length,
-        fans: fans.length,
-        mutuals: mutuals.length,
-        following: following.length,
-        followers: followers.length
-      },
-      users: analyzedUsers
-    };
-
-    progressEl.style.width = '100%';
-    statusEl.innerText = `✅ Audit Complete for @${activeUsername}!`;
-    substatusEl.innerText = `Found ${notFollowingBack.length} non-mutuals (${mutuals.length} mutuals, ${fans.length} fans).`;
-
-    // 6. Launch Dashboard with Zero-CSP cross-window data transfer
-    const serialized = JSON.stringify(resultDataset);
-    const dashboardUrl = 'https://instaextract.in/dashboard.html';
-
-    function openDashboardWindow() {
-      const win = window.open(dashboardUrl, '_blank');
-      if (win) {
-        win.name = serialized; // Transferred via window.name (immune to CSP & CORS)
-        let attempts = 0;
-        const interval = setInterval(() => {
-          attempts++;
-          try {
-            win.postMessage({ type: 'INSTA_DATASET', data: resultDataset }, 'https://instaextract.in');
-          } catch(e) {}
-          if (attempts >= 10) clearInterval(interval);
-        }, 500);
-        return true;
-      }
-      return false;
+    const csrf = getCsrfToken();
+    if (!csrf) {
+      statusEl.innerText = '❌ Authentication Error';
+      substatusEl.innerText = 'Could not find csrftoken cookie. Please make sure you are logged in to instagram.com!';
+      isRunning = false;
+      return;
     }
 
-    const autoOpened = openDashboardWindow();
-
-    // 7. Render Completion Actions inside HUD
-    actionContainer.style.display = 'block';
-    actionContainer.innerHTML = `
-      <div style="background:#0d1117; border:1px solid #30363d; border-radius:8px; padding:10px; margin-bottom:10px; font-size:12px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; padding-bottom:6px; border-bottom:1px solid #21262d;">
-          <span style="color:#58a6ff; font-weight:700;">👤 Audited Account:</span>
-          <span style="color:#f0f6fc; font-weight:700; font-family:monospace;">@${activeUsername}</span>
-        </div>
-        <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
-          <span style="color:#ff7b72;">🚫 Don't Follow Back:</span>
-          <strong>${notFollowingBack.length}</strong>
-        </div>
-        <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
-          <span style="color:#58a6ff;">🤝 Mutual Friends:</span>
-          <strong>${mutuals.length}</strong>
-        </div>
-        <div style="display:flex; justify-content:space-between;">
-          <span style="color:#e3b341;">⭐ Fans (Not Followed):</span>
-          <strong>${fans.length}</strong>
-        </div>
-      </div>
-      <button id="ie-open-btn" style="width:100%; background:linear-gradient(45deg,#f09433,#dc2743,#bc1888); color:white; border:none; border-radius:8px; padding:11px; font-weight:700; cursor:pointer; font-size:14px; margin-bottom:8px; box-shadow:0 4px 14px rgba(225,48,108,0.4);">
-        ${autoOpened ? '🚀 View Dashboard Tab' : '🚀 Open Dashboard Now (Click)'}
-      </button>
-      <div style="display:flex; gap:8px;">
-        <button id="ie-copy-btn" style="flex:1; background:#21262d; color:#c9d1d9; border:1px solid #30363d; border-radius:6px; padding:7px; font-size:11px; cursor:pointer;">📋 Copy JSON</button>
-        <button id="ie-dl-btn" style="flex:1; background:#21262d; color:#c9d1d9; border:1px solid #30363d; border-radius:6px; padding:7px; font-size:11px; cursor:pointer;">💾 Download</button>
-      </div>
-    `;
-
-    document.getElementById('ie-open-btn').onclick = () => {
-      openDashboardWindow();
-    };
-
-    document.getElementById('ie-copy-btn').onclick = async function() {
-      try {
-        await navigator.clipboard.writeText(serialized);
-        this.innerText = '✓ Copied!';
-        setTimeout(() => this.innerText = '📋 Copy JSON', 2500);
-      } catch(e) {
-        prompt('Copy your dataset JSON:', serialized);
+    try {
+      statusEl.innerText = 'Resolving user profile...';
+      const viewer = await resolveViewer(csrf);
+      if (!viewer.userId && !targetUserOverride) {
+        statusEl.innerText = '❌ Login session not found';
+        substatusEl.innerText = 'Please ensure you are fully logged into instagram.com and refresh.';
+        isRunning = false;
+        return;
       }
-    };
 
-    document.getElementById('ie-dl-btn').onclick = () => {
-      const blob = new Blob([serialized], { type: 'application/json' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `instaextract_${userId}_${Date.now()}.json`;
-      a.click();
-    };
+      let auditTarget = viewer;
+      let isOtherProfile = false;
 
-  } catch(err) {
-    if (!isAborted) {
-      statusEl.innerText = '⚠️ Audit Error';
-      substatusEl.innerText = err.message || 'An unexpected error occurred.';
+      const rawInput = targetUserOverride || targetInput.value.trim();
+      const cleanCustom = rawInput.replace(/^@+/, '').trim();
+
+      if (cleanCustom && cleanCustom.toLowerCase() !== (viewer.username || '').toLowerCase()) {
+        isOtherProfile = true;
+        const resolved = await resolveTargetProfile(cleanCustom, csrf);
+        if (!resolved) {
+          statusEl.innerText = '❌ Profile Not Found';
+          substatusEl.innerText = `Could not resolve profile info for @${cleanCustom}. Make sure the handle is spelled correctly.`;
+          isRunning = false;
+          return;
+        }
+
+        if (resolved.isPrivate) {
+          substatusEl.innerHTML = `⚠️ <strong>@${resolved.username} is private:</strong> Instagram only allows inspecting followers for accounts you already follow. Attempting access...`;
+          await sleep(1500);
+        }
+
+        auditTarget = resolved;
+      }
+
+      const activeUsername = auditTarget.username || (auditTarget.userId ? `user_${auditTarget.userId}` : 'target_profile');
+      statusEl.innerText = `Auditing @${activeUsername}...`;
+      substatusEl.innerText = `Safety limit: Up to ${targetLimit.toLocaleString()} accounts per list (Paced residential fetch)...`;
+
+      // Fetch Followers
+      const followers = await fetchAll('followers', auditTarget.userId, csrf, targetLimit);
+      progressEl.style.width = '48%';
+      substatusEl.innerText = `Fetched ${followers.length} followers. Resting 3s before following list...`;
+      await sleep(3000);
+
+      // Fetch Following
+      const following = await fetchAll('following', auditTarget.userId, csrf, targetLimit);
+      progressEl.style.width = '88%';
+
+      // Relational Analysis
+      statusEl.innerText = 'Analyzing relationships...';
+      substatusEl.innerText = `Comparing ${followers.length} followers vs ${following.length} following...`;
+
+      const followerMap = new Map();
+      followers.forEach(u => followerMap.set(u.username.toLowerCase(), u));
+
+      const followingMap = new Map();
+      following.forEach(u => followingMap.set(u.username.toLowerCase(), u));
+
+      const mutuals = [];
+      const notFollowingBack = [];
+      const fans = [];
+
+      // People target follows
+      following.forEach(u => {
+        const lower = u.username.toLowerCase();
+        u.followedByViewer = true;
+        if (followerMap.has(lower)) {
+          u.followsViewer = true;
+          u.relationship = 'mutual';
+          mutuals.push(u);
+        } else {
+          u.followsViewer = false;
+          u.relationship = 'not_following_back';
+          notFollowingBack.push(u);
+        }
+      });
+
+      // People who follow target
+      followers.forEach(u => {
+        const lower = u.username.toLowerCase();
+        u.followsViewer = true;
+        if (!followingMap.has(lower)) {
+          u.followedByViewer = false;
+          u.relationship = 'fan';
+          fans.push(u);
+        } else {
+          u.followedByViewer = true;
+          u.relationship = 'mutual';
+        }
+      });
+
+      // Unified unique profiles list
+      const uniqueUsers = new Map();
+      const addUser = (u) => {
+        const l = u.username.toLowerCase();
+        if (!uniqueUsers.has(l)) uniqueUsers.set(l, { ...u });
+        else {
+          const existing = uniqueUsers.get(l);
+          if (u.followedByViewer) existing.followedByViewer = true;
+          if (u.followsViewer) existing.followsViewer = true;
+          if (u.relationship) existing.relationship = u.relationship;
+          if (u.followerCount >= 0) existing.followerCount = u.followerCount;
+          if (u.followingCount >= 0) existing.followingCount = u.followingCount;
+        }
+      };
+
+      mutuals.forEach(addUser);
+      notFollowingBack.forEach(addUser);
+      fans.forEach(addUser);
+
+      const analyzedUsers = Array.from(uniqueUsers.values());
+
+      const resultDataset = {
+        account: {
+          username: activeUsername,
+          fullName: auditTarget.fullName || '',
+          profilePicUrl: auditTarget.profilePicUrl || '',
+          followersCount: auditTarget.followersCount || followers.length,
+          followingCount: auditTarget.followingCount || following.length,
+          isSampleDemo: false,
+          isTargetAudit: isOtherProfile,
+          safetyLimit: targetLimit
+        },
+        stats: {
+          notFollowingBack: notFollowingBack.length,
+          fans: fans.length,
+          mutuals: mutuals.length,
+          following: following.length,
+          followers: followers.length
+        },
+        users: analyzedUsers
+      };
+
+      progressEl.style.width = '100%';
+      statusEl.innerText = `✅ Audit Complete for @${activeUsername}!`;
+      substatusEl.innerText = `Found ${notFollowingBack.length} non-mutuals (${mutuals.length} mutuals, ${fans.length} fans).`;
+
+      // Launch Dashboard with Zero-CSP window transfer
+      const serialized = JSON.stringify(resultDataset);
+      const dashboardUrl = 'https://instaextract.in/dashboard.html';
+
+      function openDashboardWindow() {
+        const win = window.open(dashboardUrl, '_blank');
+        if (win) {
+          win.name = serialized; // Transferred via window.name (immune to CSP & CORS)
+          let attempts = 0;
+          const interval = setInterval(() => {
+            attempts++;
+            try {
+              win.postMessage({ type: 'INSTA_DATASET', data: resultDataset }, 'https://instaextract.in');
+            } catch(e) {}
+            if (attempts >= 10) clearInterval(interval);
+          }, 500);
+          return true;
+        }
+        return false;
+      }
+
+      const autoOpened = openDashboardWindow();
+
+      // Render Completion Actions inside HUD
+      actionContainer.style.display = 'block';
+      actionContainer.innerHTML = `
+        <div style="background:#0d1117; border:1px solid #30363d; border-radius:8px; padding:10px; margin-bottom:10px; font-size:12px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; padding-bottom:6px; border-bottom:1px solid #21262d;">
+            <span style="color:#58a6ff; font-weight:700;">👤 Audited Account:</span>
+            <span style="color:#f0f6fc; font-weight:700; font-family:monospace;">@${activeUsername}</span>
+          </div>
+          <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+            <span style="color:#ff7b72;">🚫 Don't Follow Back:</span>
+            <strong>${notFollowingBack.length.toLocaleString()}</strong>
+          </div>
+          <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+            <span style="color:#58a6ff;">🤝 Mutual Friends:</span>
+            <strong>${mutuals.length.toLocaleString()}</strong>
+          </div>
+          <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+            <span style="color:#e3b341;">⭐ Fans (Not Followed):</span>
+            <strong>${fans.length.toLocaleString()}</strong>
+          </div>
+          <div style="display:flex; justify-content:space-between; font-size:11px; color:#8b949e; border-top:1px dashed #21262d; padding-top:4px; margin-top:4px;">
+            <span>🛡️ Applied Safety Cap:</span>
+            <span>Max ${targetLimit.toLocaleString()} accounts</span>
+          </div>
+        </div>
+
+        <button id="ie-open-btn" style="width:100%; background:linear-gradient(45deg,#f09433,#dc2743,#bc1888); color:white; border:none; border-radius:8px; padding:10px; font-weight:700; cursor:pointer; font-size:13.5px; margin-bottom:8px; box-shadow:0 4px 14px rgba(225,48,108,0.4);">
+          ${autoOpened ? '🚀 View Dashboard Tab' : '🚀 Open Dashboard Now (Click)'}
+        </button>
+
+        <div style="display:flex; gap:8px;">
+          <button id="ie-copy-btn" style="flex:1; background:#21262d; color:#c9d1d9; border:1px solid #30363d; border-radius:6px; padding:7px; font-size:11px; cursor:pointer;">📋 Copy JSON</button>
+          <button id="ie-dl-btn" style="flex:1; background:#21262d; color:#c9d1d9; border:1px solid #30363d; border-radius:6px; padding:7px; font-size:11px; cursor:pointer;">💾 Download</button>
+        </div>
+      `;
+
+      document.getElementById('ie-open-btn').onclick = () => {
+        openDashboardWindow();
+      };
+
+      document.getElementById('ie-copy-btn').onclick = async function() {
+        try {
+          await navigator.clipboard.writeText(serialized);
+          this.innerText = '✓ Copied!';
+          setTimeout(() => this.innerText = '📋 Copy JSON', 2500);
+        } catch(e) {
+          prompt('Copy your dataset JSON:', serialized);
+        }
+      };
+
+      document.getElementById('ie-dl-btn').onclick = () => {
+        const blob = new Blob([serialized], { type: 'application/json' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = `instaextract_${activeUsername}_${Date.now()}.json`;
+        a.click();
+      };
+
+    } catch(err) {
+      if (!isAborted) {
+        statusEl.innerText = '⚠️ Audit Error';
+        substatusEl.innerText = err.message || 'An unexpected error occurred.';
+      }
+    } finally {
+      isRunning = false;
+    }
+  }
+
+  // Bind HUD start button
+  startBtn.onclick = () => {
+    runAudit(targetInput.value.trim());
+  };
+
+  targetInput.onkeydown = (e) => {
+    if (e.key === 'Enter') {
+      runAudit(targetInput.value.trim());
+    }
+  };
+
+  // If a pre-configured target was specified in INSTA_AUDIT_CONFIG, run immediately
+  if (preconfiguredTarget) {
+    statusEl.innerText = `Starting on-demand audit for @${preconfiguredTarget}...`;
+    runAudit(preconfiguredTarget);
+  } else {
+    // Detect logged in viewer and set as placeholder/initial state
+    const csrf = getCsrfToken();
+    if (csrf) {
+      resolveViewer(csrf).then(viewer => {
+        if (viewer && viewer.username && !targetInput.value) {
+          targetInput.placeholder = `@${viewer.username} (or enter any profile)`;
+          statusEl.innerText = `Ready to audit @${viewer.username}`;
+          substatusEl.innerText = `Click 'Audit Profile' to begin, or change target username/safety limit above.`;
+        }
+      });
     }
   }
 })();

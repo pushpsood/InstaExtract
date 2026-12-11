@@ -256,6 +256,7 @@
       <section class="card-panel">
         <div class="tab-header">
           <button class="tab-btn active" onclick="switchTab('script')">⚡ 1-Click Script (Safari &amp; Chrome)</button>
+          <button class="tab-btn" onclick="switchTab('profileAudit')">🔍 Audit Any Profile (On-Demand)</button>
           <button class="tab-btn" onclick="switchTab('bookmarklet')">⭐ Drag Bookmarklet</button>
           <button class="tab-btn" onclick="switchTab('curl')">💻 Paste cURL</button>
           <button class="tab-btn" onclick="switchTab('bulkFollow')">➕ Bulk Follow</button>
@@ -303,6 +304,70 @@
 
           <div style="background:rgba(22,27,34,0.85); border:1px solid var(--border); border-radius:8px; padding:14px 18px; margin-top:20px; font-size:0.88rem; color:#8b949e; line-height:1.6;">
             💡 <strong style="color:#f0f6fc;">Safari Note:</strong> If <kbd>Cmd + Option + C</kbd> does not open Console, enable Developer Menu in Safari once: Menu ➔ <em>Settings</em> ➔ <em>Advanced</em> ➔ Check <strong>"Show features for web developers"</strong>.
+          </div>
+        </div>
+
+        <!-- Tab: Audit Any Profile (On-Demand with Safe Anti-Bot Limits) -->
+        <div id="tabProfileAudit" style="display:none;">
+          <div style="max-width:620px; margin:0 auto; padding:20px 10px 24px;">
+            <div style="text-align:center; margin-bottom:20px;">
+              <h2 style="font-size:1.35rem; color:#f0f6fc; margin-bottom:8px;">
+                🔍 Audit Any Instagram Profile On-Demand
+              </h2>
+              <p style="color:var(--text-muted); font-size:0.92rem; line-height:1.55; margin:0;">
+                Find out <strong>who doesn't follow them back</strong> and <strong>fans</strong> for any profile. Capped at max 10,000 accounts with humanized residential pacing to prevent automation flags.
+              </p>
+            </div>
+
+            <!-- Profile Target Form -->
+            <div style="background:#0d1117; border:1px solid var(--border); border-radius:12px; padding:18px; margin-bottom:20px;">
+              <label style="display:block; font-size:0.88rem; font-weight:700; color:#58a6ff; margin-bottom:8px;">
+                Instagram Username to Audit:
+              </label>
+              <div style="position:relative; margin-bottom:14px;">
+                <input type="text" id="landingTargetUser" placeholder="e.g. username (or leave empty for your profile)" style="width:100%; box-sizing:border-box; background:#161b22; color:#f0f6fc; border:1px solid var(--border); border-radius:8px; padding:11px 14px; font-size:1rem; outline:none;" oninput="updateLandingAuditScriptPreview()">
+              </div>
+
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                <label style="font-size:0.86rem; font-weight:700; color:#c9d1d9;">
+                  🛡️ Anti-Bot Safety Limit:
+                </label>
+                <span id="landingLimitBadge" style="background:rgba(88,166,255,0.15); color:#58a6ff; font-size:0.75rem; padding:2px 8px; border-radius:4px; font-weight:700;">Max 2,500</span>
+              </div>
+              <select id="landingLimitSelect" onchange="updateLandingAuditScriptPreview()" style="width:100%; background:#161b22; color:#f0f6fc; border:1px solid var(--border); border-radius:8px; padding:10px 12px; font-size:0.9rem; cursor:pointer; margin-bottom:12px;">
+                <option value="1000">🛡️ Safe Limit: 1,000 accounts (Recommended — Fast, zero bot risk)</option>
+                <option value="2500" selected>🛡️ Balanced: 2,500 accounts (Standard residential profile audit)</option>
+                <option value="5000">⚠️ Extended: 5,000 accounts (Includes extra human reading pauses)</option>
+                <option value="10000">🚨 Max Limit: 10,000 accounts (Hard ceiling — Protects from automation locks)</option>
+              </select>
+
+              <div style="background:rgba(88,166,255,0.08); border:1px solid rgba(88,166,255,0.25); border-radius:8px; padding:10px 14px; font-size:0.82rem; color:#8b949e; line-height:1.5; margin-bottom:16px;">
+                💡 <strong>Safety Guarantee:</strong> Set to a max ceiling of 10k followers &amp; following. Randomized delays (1.4s–2.5s jitter + reading pauses) simulate authentic browsing so Instagram does not flag automation.
+              </div>
+
+              <button class="btn" id="copyLandingScriptBtn" style="background:var(--accent-gradient); width:100%; font-size:1.05rem; padding:13px 24px; font-weight:700; box-shadow:0 6px 22px rgba(225,48,108,0.4); justify-content:center;" onclick="copyLandingProfileScript()">
+                📋 Copy Audit Script for Profile
+              </button>
+            </div>
+
+            <!-- Steps Grid -->
+            <div class="steps-grid">
+              <div class="step-card">
+                <div class="step-num">1</div>
+                <h3>Copy Script</h3>
+                <p>Enter the username, choose safety limit, and click copy above.</p>
+              </div>
+              <div class="step-card">
+                <div class="step-num">2</div>
+                <h3>Open Instagram</h3>
+                <p>Open <a href="https://www.instagram.com" target="_blank" rel="noopener" style="color:#58a6ff;">instagram.com</a> where you are logged in.</p>
+              </div>
+              <div class="step-card">
+                <div class="step-num">3</div>
+                <h3>Paste &amp; Audit</h3>
+                <p>Press <kbd>Cmd+Opt+J</kbd> (Chrome) or <kbd>Cmd+Opt+C</kbd> (Safari), paste, and hit Enter. The HUD audits and opens results!</p>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -849,7 +914,7 @@
 
     function switchTab(tabName) {
       document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-      const tabs = ['script', 'bookmarklet', 'curl', 'demo', 'bulkFollow'];
+      const tabs = ['script', 'profileAudit', 'bookmarklet', 'curl', 'demo', 'bulkFollow'];
       tabs.forEach(t => {
         const el = document.getElementById('tab' + t.charAt(0).toUpperCase() + t.slice(1));
         if (el) el.style.display = 'none';
@@ -860,6 +925,41 @@
       
       const matchingBtn = document.querySelector(`.tab-btn[onclick*="'${tabName}'"]`);
       if (matchingBtn) matchingBtn.classList.add('active');
+    }
+
+    function updateLandingAuditScriptPreview() {
+      const limitVal = parseInt(document.getElementById('landingLimitSelect')?.value || 2500, 10);
+      const badge = document.getElementById('landingLimitBadge');
+      if (badge) badge.innerText = `Max ${limitVal.toLocaleString()}`;
+    }
+
+    function copyLandingProfileScript() {
+      const rawUser = document.getElementById('landingTargetUser')?.value.trim() || '';
+      const cleanUser = rawUser.replace(/^@+/, '').trim();
+      const limitVal = parseInt(document.getElementById('landingLimitSelect')?.value || 2500, 10);
+
+      let script = '';
+      if (typeof window.generateCustomProfileAuditScript === 'function') {
+        script = window.generateCustomProfileAuditScript(cleanUser, limitVal);
+      } else {
+        const config = JSON.stringify({ targetUser: cleanUser, limit: limitVal });
+        script = `window.INSTA_AUDIT_CONFIG = ${config};\n` + (window.INSTA_AUDITOR_SCRIPT || '');
+      }
+
+      navigator.clipboard.writeText(script).then(() => {
+        const btn = document.getElementById('copyLandingScriptBtn');
+        if (btn) {
+          const old = btn.innerText;
+          btn.innerText = '✓ Copied Script! Paste in Instagram Console';
+          btn.style.background = '#238636';
+          setTimeout(() => {
+            btn.innerText = old;
+            btn.style.background = 'var(--accent-gradient)';
+          }, 3500);
+        }
+      }).catch(() => {
+        prompt('Copy the script below:', script);
+      });
     }
 
     function toggleSafariGuide(forceState) {

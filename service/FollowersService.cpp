@@ -99,6 +99,18 @@ static InstagramUser parseUser(const json& userJson) {
         u.latestReelMedia = userJson["latest_reel_media"].get<long long>();
     }
 
+    if (userJson.contains("followerCount") && userJson["followerCount"].is_number()) {
+        u.followerCount = userJson["followerCount"].get<long long>();
+    } else if (userJson.contains("follower_count") && userJson["follower_count"].is_number()) {
+        u.followerCount = userJson["follower_count"].get<long long>();
+    }
+
+    if (userJson.contains("followingCount") && userJson["followingCount"].is_number()) {
+        u.followingCount = userJson["followingCount"].get<long long>();
+    } else if (userJson.contains("following_count") && userJson["following_count"].is_number()) {
+        u.followingCount = userJson["following_count"].get<long long>();
+    }
+
     u.followsViewer = true;
     return u;
 }

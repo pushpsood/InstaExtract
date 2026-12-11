@@ -1140,3 +1140,887 @@ function generateBulkFollowScript(usernames, speed) {
   processNext();
 })();`;
 }
+
+// Standalone in-browser DM (Direct Message) automation script generator
+function generateBulkMessageScript(targets, messageTemplate, speed, mode) {
+  const normalizedTargets = (targets || []).map(t => {
+    if (typeof t === 'string') return { username: t, pk: '', fullName: '' };
+    return {
+      username: String(t.username || ''),
+      pk: String(t.pk || ''),
+      fullName: String(t.fullName || '')
+    };
+  }).filter(t => t.username);
+
+  return `(async function() {
+  const targets = ${JSON.stringify(normalizedTargets)};
+  const messageTemplate = ${JSON.stringify(String(messageTemplate || ''))};
+  let speed = ${JSON.stringify(speed || 'normal')};
+  let deliveryMode = ${JSON.stringify(mode || 'smart')};
+  let isPaused = true;
+  let isStopped = false;
+  let hasStarted = false;
+  let currentIndex = 0;
+  let sentCount = 0;
+  let skippedCount = 0;
+  let failedCount = 0;
+  let dmWin = null;
+
+  const sentList = [];
+  const skippedList = [];
+  const failedList = [];
+
+  if (!window.location.hostname.includes('instagram.com')) {
+    alert('Please switch to your active tab on https://www.instagram.com where you are logged in, then paste this script in DevTools console!');
+    return;
+  }
+
+  if (!messageTemplate.trim()) {
+    alert('Message text is empty.');
+    return;
+  }
+
+  const old = document.getElementById('insta-dm-suite');
+  if (old) old.remove();
+
+  const panel = document.createElement('div');
+  panel.id = 'insta-dm-suite';
+  panel.style.cssText = 'position:fixed; bottom:24px; right:24px; z-index:2147483647; background:#161b22; color:#f0f6fc; border:1px solid #30363d; border-radius:14px; padding:18px; font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; width:400px; max-height:92vh; overflow-y:auto; box-shadow:0 16px 48px rgba(0,0,0,0.85); font-size:13px; line-height:1.5; box-sizing:border-box;';
+  panel.innerHTML = [
+    '<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">',
+      '<div style="display:flex; align-items:center; gap:8px;">',
+        '<span style="font-size:18px;">💬</span>',
+        '<strong style="background:linear-gradient(45deg,#3897f0,#833ab4,#e1306c);-webkit-background-clip:text;-webkit-text-fill-color:transparent; font-size:1.12rem; font-weight:700;">InstaExtract DM Auto-Pilot</strong>',
+      '</div>',
+      '<button id="iedm-close-btn" style="background:none;border:none;color:#8b949e;cursor:pointer;font-size:1.4rem;line-height:1;padding:0;" title="Close">&times;</button>',
+    '</div>',
+    '<div style="font-size:0.84rem; color:#8b949e; margin-bottom:8px; display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap;">',
+      '<span>Queue: <strong>' + targets.length + '</strong> profile(s)</span>',
+      '<span id="iedm-counts" style="color:#58a6ff; font-weight:600;">0 sent (0/' + targets.length + ')</span>',
+    '</div>',
+    '<div id="iedm-msg-preview" style="background:#0d1117; border:1px solid #30363d; border-radius:8px; padding:8px 10px; margin-bottom:10px; font-size:11.5px; color:#c9d1d9; max-height:66px; overflow-y:auto; white-space:pre-wrap; word-break:break-word;"></div>',
+    '<div style="background:#21262d; border-radius:8px; padding:7px 10px; margin-bottom:10px; font-size:12px; display:flex; flex-direction:column; gap:6px;">',
+      '<div style="display:flex; justify-content:space-between; align-items:center;">',
+        '<span style="color:#8b949e;">Delivery Engine:</span>',
+        '<select id="iedm-mode-select" style="background:#161b22; color:#c9d1d9; border:1px solid #30363d; border-radius:4px; padding:2px 6px; font-size:11px; cursor:pointer;">',
+          '<option value="smart"' + (deliveryMode === 'smart' ? ' selected' : '') + '>⚡ Smart Auto (API + Window Fallback)</option>',
+          '<option value="dom"' + (deliveryMode === 'dom' ? ' selected' : '') + '>🪟 Visual DM Window (UI Clicker)</option>',
+        '</select>',
+      '</div>',
+      '<div style="display:flex; justify-content:space-between; align-items:center;">',
+        '<span style="color:#8b949e;">Pacing Speed:</span>',
+        '<select id="iedm-speed-select" style="background:#161b22; color:#c9d1d9; border:1px solid #30363d; border-radius:4px; padding:2px 6px; font-size:11px; cursor:pointer;">',
+          '<option value="safe"' + (speed === 'safe' ? ' selected' : '') + '>🛡️ Safe (25s - 45s)</option>',
+          '<option value="normal"' + (speed === 'normal' ? ' selected' : '') + '>🚶 Normal (15s - 25s)</option>',
+          '<option value="fast"' + (speed === 'fast' ? ' selected' : '') + '>⚡ Fast (8s - 14s)</option>',
+        '</select>',
+      '</div>',
+    '</div>',
+    '<div id="iedm-guide-msg" style="display:none; background:rgba(88,166,255,0.14); border:1px solid rgba(88,166,255,0.4); border-radius:8px; padding:10px 12px; margin-bottom:10px; font-size:11.5px; color:#c9d1d9; line-height:1.45;">',
+      '<strong style="color:#58a6ff;">🪟 DM Helper Window Needed:</strong><br>',
+      'Your browser blocked opening the Instagram DM helper window automatically. Click below once to open it and resume!',
+      '<div style="margin-top:8px;">',
+        '<button id="iedm-open-win-btn" style="background:#58a6ff; color:#0d1117; border:none; border-radius:6px; padding:6px 12px; font-size:11.5px; cursor:pointer; font-weight:700;">🪟 Open DM Helper Window &amp; Resume</button>',
+      '</div>',
+    '</div>',
+    '<div id="iedm-status" style="font-size:0.86rem; font-weight:600; margin-bottom:2px; color:#58a6ff;">Ready to send messages</div>',
+    '<div id="iedm-substatus" style="font-size:0.76rem; color:#8b949e; margin-bottom:8px;">Click Start below to begin human-paced DM delivery.</div>',
+    '<div style="height:5px; background:#30363d; border-radius:3px; overflow:hidden; margin-bottom:10px;">',
+      '<div id="iedm-prog-bar" style="height:100%; width:0%; background:linear-gradient(45deg,#3897f0,#833ab4,#e1306c); transition:width 0.3s;"></div>',
+    '</div>',
+    '<div id="iedm-log" style="height:95px; overflow-y:auto; background:#0d1117; border:1px solid #30363d; border-radius:6px; padding:6px 8px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:11px; color:#8b949e; margin-bottom:10px; line-height:1.45; word-break:break-word;"></div>',
+    '<div style="display:flex; gap:8px;">',
+      '<button id="iedm-toggle-btn" style="flex:1; background:linear-gradient(45deg,#3897f0,#833ab4,#e1306c); color:white; border:none; border-radius:6px; padding:9px; font-weight:700; cursor:pointer; font-size:12px;">▶ Start DM Auto-Pilot</button>',
+      '<button id="iedm-stop-btn" style="background:#21262d; color:#ff7b72; border:1px solid #30363d; border-radius:6px; padding:9px 14px; cursor:pointer; font-size:12px;">Stop</button>',
+    '</div>',
+    '<div id="iedm-results-container" style="display:none; margin-top:12px; background:#0d1117; border:1px solid #30363d; border-radius:8px; padding:10px 12px;">',
+      '<div style="font-weight:700; font-size:12px; color:#f0f6fc; margin-bottom:8px; display:flex; justify-content:space-between; align-items:center;">',
+        '<span>📊 Delivery Report:</span>',
+        '<button id="iedm-dl-all-btn" style="background:none; border:none; color:#58a6ff; font-size:11px; cursor:pointer; text-decoration:underline; padding:0;">Download JSON</button>',
+      '</div>',
+      '<div style="display:flex; flex-direction:column; gap:6px;">',
+        '<div style="display:flex; justify-content:space-between; align-items:center; font-size:11.5px; background:#161b22; padding:5px 8px; border-radius:6px; border:1px solid #21262d;">',
+          '<span style="color:#3fb950; font-weight:600;">✓ Sent (<span id="iedm-res-sent-count">0</span>)</span>',
+          '<button id="iedm-copy-sent-btn" style="background:#21262d; color:#c9d1d9; border:1px solid #30363d; border-radius:4px; padding:3px 8px; font-size:11px; font-weight:600; cursor:pointer;">📋 Copy</button>',
+        '</div>',
+        '<div style="display:flex; justify-content:space-between; align-items:center; font-size:11.5px; background:#161b22; padding:5px 8px; border-radius:6px; border:1px solid #21262d;">',
+          '<span style="color:#e3b341; font-weight:600;">⏭ Skipped (<span id="iedm-res-skipped-count">0</span>)</span>',
+          '<button id="iedm-copy-skipped-btn" style="background:#21262d; color:#c9d1d9; border:1px solid #30363d; border-radius:4px; padding:3px 8px; font-size:11px; font-weight:600; cursor:pointer;">📋 Copy</button>',
+        '</div>',
+        '<div id="iedm-res-failed-row" style="display:none; justify-content:space-between; align-items:center; font-size:11.5px; background:#161b22; padding:5px 8px; border-radius:6px; border:1px solid #21262d;">',
+          '<span style="color:#ff7b72; font-weight:600;">✗ Failed (<span id="iedm-res-failed-count">0</span>)</span>',
+          '<button id="iedm-copy-failed-btn" style="background:#21262d; color:#c9d1d9; border:1px solid #30363d; border-radius:4px; padding:3px 8px; font-size:11px; font-weight:600; cursor:pointer;">📋 Copy</button>',
+        '</div>',
+      '</div>',
+    '</div>'
+  ].join('');
+  document.body.appendChild(panel);
+
+  const previewEl = document.getElementById('iedm-msg-preview');
+  const statusText = document.getElementById('iedm-status');
+  const substatusText = document.getElementById('iedm-substatus');
+  const progBar = document.getElementById('iedm-prog-bar');
+  const toggleBtn = document.getElementById('iedm-toggle-btn');
+  const stopBtn = document.getElementById('iedm-stop-btn');
+  const closeBtn = document.getElementById('iedm-close-btn');
+  const speedSelect = document.getElementById('iedm-speed-select');
+  const modeSelect = document.getElementById('iedm-mode-select');
+  const countsText = document.getElementById('iedm-counts');
+  const logBox = document.getElementById('iedm-log');
+  const guideMsg = document.getElementById('iedm-guide-msg');
+  const openWinBtn = document.getElementById('iedm-open-win-btn');
+
+  if (previewEl) {
+    previewEl.innerText = 'Message: "' + messageTemplate + '"';
+  }
+
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+  function log(msg, color) {
+    console.log('[InstaExtract DMBot]', msg);
+    if (!logBox) return;
+    const item = document.createElement('div');
+    if (color) item.style.color = color;
+    item.innerText = msg;
+    logBox.appendChild(item);
+    logBox.scrollTop = logBox.scrollHeight;
+  }
+
+  function stripAt(raw) {
+    let u = String(raw || '').trim();
+    while (u.startsWith('@')) u = u.slice(1);
+    return u.trim();
+  }
+
+  function renderMessageForTarget(target) {
+    const uname = stripAt(target.username);
+    const full = String(target.fullName || '').trim();
+    const first = full ? full.split(' ').filter(Boolean)[0] : uname;
+    let msg = messageTemplate;
+    if (msg.indexOf('{username}') !== -1) msg = msg.split('{username}').join(uname);
+    if (msg.indexOf('{fullname}') !== -1) msg = msg.split('{fullname}').join(full || uname);
+    if (msg.indexOf('{name}') !== -1) msg = msg.split('{name}').join(first);
+    return msg;
+  }
+
+  function getCsrfToken() {
+    const m = document.cookie.match(/csrftoken=([^;]+)/);
+    return m ? m[1] : '';
+  }
+
+  function getViewerId() {
+    const m = document.cookie.match(/ds_user_id=([0-9]+)/);
+    return m ? m[1] : '';
+  }
+
+  function getWwwClaim() {
+    try {
+      return sessionStorage.getItem('www-claim-v2') || localStorage.getItem('www-claim-v2') || '0';
+    } catch(e) {
+      return '0';
+    }
+  }
+
+  function getRolloutHash() {
+    try {
+      const html = document.documentElement.innerHTML;
+      const m = html.match(/"rollout_hash":"([^"]+)"/) || html.match(/"rev":([0-9]+)/);
+      return m ? m[1] : '1';
+    } catch(e) {
+      return '1';
+    }
+  }
+
+  function getDtsgToken() {
+    try {
+      const el = document.querySelector('input[name="fb_dtsg"]');
+      if (el && el.value) return el.value;
+    } catch(e) {}
+    try {
+      const html = document.documentElement.innerHTML;
+      const idx = html.indexOf('DTSGInitialData');
+      if (idx !== -1) {
+        const m = html.slice(idx, idx + 220).match(/"token":"([^"]+)"/);
+        if (m && m[1]) return m[1];
+      }
+      const dIdx = html.indexOf('"dtsg"');
+      if (dIdx !== -1) {
+        const m = html.slice(dIdx, dIdx + 220).match(/"token":"([^"]+)"/);
+        if (m && m[1]) return m[1];
+      }
+    } catch(e) {}
+    return '';
+  }
+
+  function getJazoest(token) {
+    if (!token) return '';
+    let sum = 0;
+    for (let i = 0; i < token.length; i++) sum += token.charCodeAt(i);
+    return '2' + sum;
+  }
+
+  function getDelay() {
+    const s = speedSelect ? speedSelect.value : 'normal';
+    if (s === 'fast') return Math.floor(Math.random() * 6000) + 8000;
+    if (s === 'safe') return Math.floor(Math.random() * 20000) + 25000;
+    return Math.floor(Math.random() * 10000) + 15000;
+  }
+
+  function updateCounts() {
+    if (countsText) {
+      countsText.innerHTML = '<span style="color:#3fb950; font-weight:700;">' + sentCount + ' sent</span>' +
+        ' · <span style="color:#e3b341; font-weight:700;">' + skippedCount + ' skipped</span>' +
+        (failedCount > 0 ? ' · <span style="color:#ff7b72; font-weight:700;">' + failedCount + ' failed</span>' : '') +
+        ' <span style="color:#8b949e;">(' + currentIndex + '/' + targets.length + ')</span>';
+    }
+  }
+
+  async function resolveUserPk(username, csrf) {
+    const clean = stripAt(username).toLowerCase();
+    if (!clean) return '';
+    try {
+      const res = await fetch('/api/v1/users/web_profile_info/?username=' + encodeURIComponent(clean), {
+        credentials: 'include',
+        headers: {
+          'x-csrftoken': csrf,
+          'x-ig-app-id': '936619743392459',
+          'x-asbd-id': '129477',
+          'x-requested-with': 'XMLHttpRequest'
+        }
+      });
+      if (res.ok) {
+        const d = await res.json();
+        const u = d.data && d.data.user;
+        if (u && (u.id || u.pk)) return String(u.id || u.pk);
+      }
+    } catch(e) {}
+
+    try {
+      const pRes = await fetch('/' + encodeURIComponent(clean) + '/', { credentials: 'include' });
+      const html = await pRes.text();
+      const m = html.match(/"profile_id":"([0-9]+)"/) ||
+                html.match(/"page_id":"profilePage_([0-9]+)"/) ||
+                html.match(/"user_id":"([0-9]+)"/) ||
+                html.match(/"pk":"([0-9]{5,20})"/) ||
+                html.match(/"id":"([0-9]{5,20})"/);
+      if (m && m[1]) return String(m[1]);
+    } catch(e) {}
+    return '';
+  }
+
+  async function sendDmViaApi(target, text, csrf) {
+    const pk = target.pk || await resolveUserPk(target.username, csrf);
+    if (!pk) return { fallbackToDom: true };
+    target.pk = pk;
+
+    const rolloutHash = getRolloutHash();
+    const dtsg = getDtsgToken();
+    const jazoest = getJazoest(dtsg || csrf);
+    const clientCtx = String(Date.now()) + String(Math.floor(Math.random() * 900000 + 100000));
+
+    const headers = {
+      'x-csrftoken': csrf,
+      'x-instagram-ajax': rolloutHash,
+      'x-ig-app-id': '936619743392459',
+      'x-asbd-id': '129477',
+      'x-ig-www-claim': getWwwClaim(),
+      'x-requested-with': 'XMLHttpRequest',
+      'content-type': 'application/x-www-form-urlencoded'
+    };
+
+    const body = new URLSearchParams();
+    body.append('recipient_users', JSON.stringify([[String(pk)]]));
+    body.append('action', 'send_item');
+    body.append('is_shh_mode', '0');
+    body.append('client_context', clientCtx);
+    body.append('mutation_token', clientCtx);
+    body.append('offline_threading_id', clientCtx);
+    body.append('text', text);
+    if (dtsg) body.append('fb_dtsg', dtsg);
+    if (jazoest) body.append('jazoest', jazoest);
+
+    try {
+      const res = await fetch('/api/v1/direct_v2/threads/broadcast/text/', {
+        method: 'POST',
+        credentials: 'include',
+        headers: headers,
+        body: body.toString()
+      });
+
+      let raw = await res.text();
+      if (raw.startsWith('for (;;);')) raw = raw.substring(9).trim();
+      let data = null;
+      try { data = JSON.parse(raw); } catch(e) {}
+
+      if (res.status === 429 || (data && (data.message === 'feedback_required' || data.spam))) {
+        return { rateLimited: true };
+      }
+
+      if (res.ok && data && data.status === 'ok' && (data.payload || data.item_id || data.thread_id)) {
+        return { success: true, via: 'api' };
+      }
+
+      if (data && data.message && (
+        data.message.toLowerCase().includes('cannot') ||
+        data.message.toLowerCase().includes('disabled') ||
+        data.message.toLowerCase().includes('privacy') ||
+        data.message.toLowerCase().includes('not allowed')
+      )) {
+        return { skipped: true, message: data.message };
+      }
+
+      return { fallbackToDom: true };
+    } catch(e) {
+      return { fallbackToDom: true };
+    }
+  }
+
+  function openOrReuseDmWindow(initialUrl) {
+    if (dmWin && !dmWin.closed) return dmWin;
+    dmWin = window.open(initialUrl || 'https://www.instagram.com/direct/inbox/', 'ie_dm_worker', 'width=540,height=720,top=60,left=60');
+    return dmWin;
+  }
+
+  function dismissDmPopups(doc) {
+    if (!doc) return;
+    try {
+      const dialogs = Array.from(doc.querySelectorAll('div[role="dialog"]'));
+      for (const dlg of dialogs) {
+        const btns = Array.from(dlg.querySelectorAll('button, div[role="button"]'));
+        const notNow = btns.find(b => {
+          const t = (b.innerText || '').trim().toLowerCase();
+          return t === 'not now' || t === 'cancel';
+        });
+        if (notNow && (dlg.innerText || '').toLowerCase().includes('notification')) {
+          notNow.click();
+        }
+      }
+    } catch(e) {}
+  }
+
+  function findDmComposer(doc) {
+    if (!doc) return null;
+    return doc.querySelector('div[role="textbox"][contenteditable="true"][aria-label*="Message" i]') ||
+           doc.querySelector('div[role="textbox"][contenteditable="true"][data-lexical-editor="true"]') ||
+           doc.querySelector('div[role="textbox"][contenteditable="true"]') ||
+           doc.querySelector('textarea[placeholder*="Message" i]') ||
+           doc.querySelector('textarea[aria-label*="Message" i]');
+  }
+
+  async function setInputSafe(win, doc, input, value) {
+    if (!input) return;
+    try {
+      input.focus();
+      input.select();
+      let ok = false;
+      try { ok = doc.execCommand('insertText', false, value); } catch(e) {}
+      if (!ok || input.value !== value) {
+        if (input._valueTracker) {
+          input._valueTracker.setValue(value === '' ? '__cleared__' : '');
+        }
+        const proto = input.tagName === 'TEXTAREA' ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value');
+        if (setter && setter.set) setter.set.call(input, value);
+        else input.value = value;
+        input.dispatchEvent(new win.InputEvent('input', { bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: value }));
+        input.dispatchEvent(new win.Event('change', { bubbles: true }));
+      }
+    } catch(e) {}
+  }
+
+  async function insertComposerText(win, doc, composer, value) {
+    if (!composer) return false;
+    if (composer.tagName === 'TEXTAREA' || composer.tagName === 'INPUT') {
+      await setInputSafe(win, doc, composer, value);
+      return ((composer.value || '').trim().length > 0);
+    }
+
+    try {
+      composer.focus();
+      const range = doc.createRange();
+      range.selectNodeContents(composer);
+      range.collapse(false);
+      const sel = win.getSelection();
+      if (sel) {
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      let typed = false;
+      try {
+        typed = doc.execCommand('insertText', false, value);
+      } catch(e) {}
+
+      if (!typed || (composer.innerText || '').trim() === '') {
+        composer.dispatchEvent(new win.InputEvent('beforeinput', {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          inputType: 'insertText',
+          data: value
+        }));
+        await sleep(120);
+      }
+
+      if ((composer.innerText || '').trim() === '') {
+        try {
+          const dt = new win.DataTransfer();
+          dt.setData('text/plain', value);
+          composer.dispatchEvent(new win.ClipboardEvent('paste', {
+            bubbles: true,
+            cancelable: true,
+            clipboardData: dt
+          }));
+        } catch(e) {}
+      }
+
+      if ((composer.innerText || '').trim() === '') {
+        composer.textContent = value;
+        composer.dispatchEvent(new win.InputEvent('input', {
+          bubbles: true,
+          composed: true,
+          inputType: 'insertText',
+          data: value
+        }));
+      }
+      return ((composer.innerText || '').trim().length > 0);
+    } catch(e) {
+      return false;
+    }
+  }
+
+  function findSendButton(doc, composer) {
+    if (!doc) return null;
+    const isSendCandidate = (el) => {
+      if (!el || el.closest('nav')) return false;
+      if (el.getAttribute('aria-disabled') === 'true' || el.disabled) return false;
+      const txt = (el.innerText || '').trim().toLowerCase();
+      const aria = (el.getAttribute('aria-label') || '').trim().toLowerCase();
+      return txt === 'send' || aria === 'send';
+    };
+
+    let scope = composer ? composer.parentElement : null;
+    for (let i = 0; i < 6 && scope && scope !== doc.body; i++) {
+      const localBtns = Array.from(scope.querySelectorAll('button, div[role="button"]'));
+      const found = localBtns.find(isSendCandidate);
+      if (found) return found;
+      scope = scope.parentElement;
+    }
+
+    const allBtns = Array.from(doc.querySelectorAll('button, div[role="button"]'));
+    return allBtns.find(isSendCandidate) || null;
+  }
+
+  async function tryDirectNewInWindow(win, cleanUser) {
+    try {
+      win.location.href = 'https://www.instagram.com/direct/new/';
+    } catch(e) {
+      return { failed: true, message: 'Could not open Direct compose' };
+    }
+    await sleep(1400);
+
+    const searchStart = Date.now();
+    let searchInput = null;
+    while (Date.now() - searchStart < 9000) {
+      if (isPaused || isStopped) return { paused: true };
+      if (win.closed) return { needsWindow: true };
+      try {
+        const doc = win.document;
+        if (doc && doc.readyState === 'complete') {
+          dismissDmPopups(doc);
+          searchInput = doc.querySelector('input[name="queryBox"]') ||
+                        doc.querySelector('input[placeholder*="Search" i]') ||
+                        doc.querySelector('input[aria-label*="Search" i]');
+          if (searchInput) break;
+        }
+      } catch(e) {}
+      await sleep(300);
+    }
+
+    if (!searchInput) return { skipped: true, message: 'Direct compose search input not available' };
+
+    await setInputSafe(win, win.document, searchInput, cleanUser);
+    await sleep(600);
+
+    const rowStart = Date.now();
+    let userRow = null;
+    while (Date.now() - rowStart < 6500) {
+      if (isPaused || isStopped) return { paused: true };
+      try {
+        const doc = win.document;
+        const els = Array.from(doc.querySelectorAll('span, div[dir="auto"]'));
+        for (const el of els) {
+          const txt = stripAt((el.innerText || '').trim().toLowerCase());
+          if (txt === cleanUser.toLowerCase()) {
+            const btn = el.closest('div[role="button"], button, label') || el.parentElement;
+            if (btn && !btn.closest('nav')) {
+              userRow = btn;
+              break;
+            }
+          }
+        }
+        if (userRow) break;
+      } catch(e) {}
+      await sleep(300);
+    }
+
+    if (!userRow) return { skipped: true, message: 'Recipient cannot be messaged via Direct search' };
+
+    userRow.click();
+    await sleep(450);
+
+    const chatStart = Date.now();
+    while (Date.now() - chatStart < 4000) {
+      try {
+        const doc = win.document;
+        const chatBtn = Array.from(doc.querySelectorAll('button, div[role="button"]')).find(b => {
+          const t = (b.innerText || '').trim().toLowerCase();
+          return (t === 'chat' || t === 'next') && b.getAttribute('aria-disabled') !== 'true' && !b.disabled;
+        });
+        if (chatBtn) {
+          chatBtn.click();
+          return { openedThread: true };
+        }
+      } catch(e) {}
+      await sleep(250);
+    }
+
+    return { skipped: true, message: 'Chat button unavailable for this user' };
+  }
+
+  async function sendDmViaDom(target, text) {
+    const cleanUser = stripAt(target.username);
+    const targetUrl = 'https://www.instagram.com/' + encodeURIComponent(cleanUser) + '/';
+    const win = openOrReuseDmWindow(targetUrl);
+    if (!win) return { needsWindow: true };
+
+    try {
+      if (!win.location.href.toLowerCase().includes('/' + cleanUser.toLowerCase())) {
+        win.location.href = targetUrl;
+      }
+    } catch(e) {
+      try { win.location.href = targetUrl; } catch(err) { return { needsWindow: true }; }
+    }
+
+    await sleep(1200);
+
+    // 1. Wait for profile page and look for Message button
+    const profileStart = Date.now();
+    let msgBtn = null;
+    let profileLoadedAt = 0;
+
+    while (Date.now() - profileStart < 12000) {
+      if (isPaused || isStopped) return { paused: true };
+      if (win.closed) return { needsWindow: true };
+
+      try {
+        const doc = win.document;
+        if (doc && doc.readyState === 'complete' && win.location.pathname.toLowerCase().includes(cleanUser.toLowerCase())) {
+          if (!profileLoadedAt) profileLoadedAt = Date.now();
+          dismissDmPopups(doc);
+
+          const bodyTxt = (doc.body ? doc.body.innerText : '').toLowerCase();
+          if (Date.now() - profileLoadedAt > 1200 && (bodyTxt.includes("page isn't available") || bodyTxt.includes("sorry, this page"))) {
+            return { skipped: true, message: 'Profile not found or unavailable' };
+          }
+
+          const btns = Array.from(doc.querySelectorAll('button, div[role="button"], a[role="link"], a[role="button"]'));
+          msgBtn = btns.find(b => {
+            if (b.closest('nav')) return false;
+            const txt = (b.innerText || '').trim().toLowerCase();
+            const aria = (b.getAttribute('aria-label') || '').trim().toLowerCase();
+            return txt === 'message' || txt === 'send message' || aria === 'message';
+          });
+          if (msgBtn) break;
+
+          // If profile action area is loaded without a Message button after 3.5s, fall back to /direct/new/
+          if (Date.now() - profileLoadedAt > 3500) break;
+        }
+      } catch(e) {}
+      await sleep(350);
+    }
+
+    if (msgBtn) {
+      msgBtn.click();
+    } else {
+      log('No direct profile Message button for @' + cleanUser + ', trying Direct compose...', '#8b949e');
+      const directRes = await tryDirectNewInWindow(win, cleanUser);
+      if (directRes && (directRes.paused || directRes.needsWindow || directRes.skipped || directRes.failed)) {
+        return directRes;
+      }
+    }
+
+    // 2. Wait for DM composer box
+    const compStart = Date.now();
+    let composer = null;
+    while (Date.now() - compStart < 10000) {
+      if (isPaused || isStopped) return { paused: true };
+      if (win.closed) return { needsWindow: true };
+      try {
+        const doc = win.document;
+        dismissDmPopups(doc);
+        const bodyTxt = (doc.body ? doc.body.innerText : '').toLowerCase();
+        if (bodyTxt.includes("you can't message this account") || bodyTxt.includes("not everyone can message")) {
+          return { skipped: true, message: 'Recipient restricts incoming DMs' };
+        }
+        composer = findDmComposer(doc);
+        if (composer) break;
+      } catch(e) {}
+      await sleep(300);
+    }
+
+    if (!composer) {
+      return { skipped: true, message: 'DM box did not open (account may block messages)' };
+    }
+
+    // 3. Type message and send
+    const doc = win.document;
+    const inserted = await insertComposerText(win, doc, composer, text);
+    if (!inserted) {
+      return { failed: true, message: 'Could not insert text into message box' };
+    }
+
+    await sleep(500);
+
+    const sendBtn = findSendButton(doc, composer);
+    if (sendBtn) {
+      sendBtn.click();
+    } else {
+      composer.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+      composer.dispatchEvent(new win.KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+    }
+
+    // 4. Verify composer cleared
+    const verifyStart = Date.now();
+    while (Date.now() - verifyStart < 4500) {
+      try {
+        const val = composer.tagName === 'TEXTAREA' || composer.tagName === 'INPUT'
+          ? (composer.value || '').trim()
+          : (composer.innerText || '').trim();
+        if (val === '') {
+          return { success: true, via: 'dom' };
+        }
+      } catch(e) {}
+      await sleep(250);
+    }
+
+    return { failed: true, message: 'Could not confirm DM send in UI' };
+  }
+
+  function showResultsSection() {
+    const resBox = document.getElementById('iedm-results-container');
+    if (!resBox) return;
+    resBox.style.display = 'block';
+    const sc = document.getElementById('iedm-res-sent-count');
+    const kc = document.getElementById('iedm-res-skipped-count');
+    const fc = document.getElementById('iedm-res-failed-count');
+    const fRow = document.getElementById('iedm-res-failed-row');
+    if (sc) sc.innerText = sentList.length;
+    if (kc) kc.innerText = skippedList.length;
+    if (fc) fc.innerText = failedList.length;
+    if (fRow) fRow.style.display = failedList.length > 0 ? 'flex' : 'none';
+    panel.scrollTop = panel.scrollHeight;
+  }
+
+  async function processNext() {
+    if (isPaused || isStopped || currentIndex >= targets.length) return;
+    const t = targets[currentIndex];
+    const cleanUser = stripAt(t.username);
+    const csrf = getCsrfToken();
+
+    if (!csrf) {
+      statusText.innerHTML = '<span style="color:#ff7b72;">❌ Authentication Error</span>';
+      substatusText.innerText = 'Please make sure you are logged in to instagram.com!';
+      return;
+    }
+
+    const viewerId = getViewerId();
+    if (viewerId && t.pk && String(t.pk) === String(viewerId)) {
+      skippedCount++;
+      skippedList.push(cleanUser);
+      log('⏭ @' + cleanUser + ': Skipped (your own account)', '#e3b341');
+      currentIndex++;
+      updateCounts();
+      progBar.style.width = Math.round((currentIndex / targets.length) * 100) + '%';
+      processNext();
+      return;
+    }
+
+    const msgToSend = renderMessageForTarget(t);
+    const activeMode = modeSelect ? modeSelect.value : deliveryMode;
+
+    statusText.innerText = 'Messaging @' + cleanUser + ' (' + (currentIndex + 1) + '/' + targets.length + ')...';
+    substatusText.innerText = activeMode === 'dom' ? 'Opening profile & DM composer...' : 'Attempting authenticated Direct delivery...';
+    log('[' + (currentIndex + 1) + '/' + targets.length + '] Sending DM to @' + cleanUser + '...', '#58a6ff');
+
+    let res = null;
+    if (activeMode === 'smart') {
+      res = await sendDmViaApi(t, msgToSend, csrf);
+      if (res && res.fallbackToDom) {
+        substatusText.innerText = 'Switching to DM Helper Window for @' + cleanUser + '...';
+        res = await sendDmViaDom(t, msgToSend);
+      }
+    } else {
+      res = await sendDmViaDom(t, msgToSend);
+    }
+
+    if (res && res.paused) return;
+
+    if (res && res.needsWindow) {
+      isPaused = true;
+      toggleBtn.innerText = '▶ Resume';
+      guideMsg.style.display = 'block';
+      statusText.innerHTML = '<span style="color:#58a6ff;">🪟 Click "Open DM Helper Window & Resume" above!</span>';
+      substatusText.innerText = 'Browser blocked automatic popup; 1 click grants permission for all remaining messages.';
+      log('🪟 Waiting for user click to open DM Helper Window...', '#58a6ff');
+      return;
+    }
+
+    if (res && res.rateLimited) {
+      statusText.innerHTML = '<span style="color:#ff7b72;">⚠️ Instagram Action Limit Detected</span>';
+      substatusText.innerText = 'Cooling down 60s to protect your account...';
+      log('⚠️ Action limit detected! Cooling down 60s...', '#ff7b72');
+      await sleep(60000);
+      if (!isPaused && !isStopped) processNext();
+      return;
+    }
+
+    if (res && res.success) {
+      sentCount++;
+      sentList.push(cleanUser);
+      guideMsg.style.display = 'none';
+      const viaTxt = res.via === 'api' ? ' (⚡ API)' : ' (🪟 UI)';
+      statusText.innerHTML = '<span style="color:#3fb950;">✓ Sent DM to @' + cleanUser + viaTxt + '</span>';
+      substatusText.innerText = sentCount + ' sent so far';
+      log('✓ @' + cleanUser + ': DM sent' + viaTxt, '#3fb950');
+    } else if (res && res.skipped) {
+      skippedCount++;
+      skippedList.push(cleanUser);
+      statusText.innerHTML = '<span style="color:#e3b341;">⏭ Skipped @' + cleanUser + '</span>';
+      substatusText.innerText = res.message || 'Skipped';
+      log('⏭ @' + cleanUser + ': ' + (res.message || 'Skipped'), '#e3b341');
+    } else {
+      failedCount++;
+      failedList.push(cleanUser);
+      statusText.innerHTML = '<span style="color:#ff7b72;">✗ Failed @' + cleanUser + '</span>';
+      substatusText.innerText = (res && res.message) || 'Could not send message';
+      log('✗ @' + cleanUser + ': ' + ((res && res.message) || 'Failed'), '#ff7b72');
+    }
+
+    currentIndex++;
+    updateCounts();
+    progBar.style.width = Math.round((currentIndex / targets.length) * 100) + '%';
+
+    if (currentIndex < targets.length) {
+      const delay = getDelay();
+      let remaining = Math.round(delay / 1000);
+      const nextUser = stripAt(targets[currentIndex].username);
+      log('⏳ Pacing delay ' + remaining + 's before @' + nextUser + '...', '#8b949e');
+      const timer = setInterval(() => {
+        if (isPaused || isStopped) { clearInterval(timer); return; }
+        remaining--;
+        if (remaining > 0) {
+          substatusText.innerText = 'Next message (@' + nextUser + ') in ' + remaining + 's...';
+        } else {
+          clearInterval(timer);
+          processNext();
+        }
+      }, 1000);
+    } else {
+      statusText.innerHTML = '<span style="color:#3fb950; font-weight:700;">🎉 DM Queue Complete!</span>';
+      substatusText.innerText = sentCount + ' sent · ' + skippedCount + ' skipped · ' + failedCount + ' failed';
+      log('🎉 Finished queue: ' + sentCount + ' sent, ' + skippedCount + ' skipped, ' + failedCount + ' failed.', '#3fb950');
+      toggleBtn.innerText = '✓ Finished';
+      toggleBtn.disabled = true;
+      showResultsSection();
+    }
+  }
+
+  function copySimpleList(name, arr, btn) {
+    if (!arr.length) { alert('The ' + name + ' list is empty.'); return; }
+    const txt = arr.join(String.fromCharCode(10));
+    navigator.clipboard.writeText(txt).then(() => {
+      if (btn) {
+        const old = btn.innerText;
+        btn.innerText = '✓ Copied!';
+        setTimeout(() => { btn.innerText = old; }, 2000);
+      }
+    }).catch(() => prompt('Copy ' + name + ':', txt));
+  }
+
+  const copySentBtn = document.getElementById('iedm-copy-sent-btn');
+  const copySkippedBtn = document.getElementById('iedm-copy-skipped-btn');
+  const copyFailedBtn = document.getElementById('iedm-copy-failed-btn');
+  const dlAllBtn = document.getElementById('iedm-dl-all-btn');
+
+  if (copySentBtn) copySentBtn.onclick = function() { copySimpleList('Sent', sentList, this); };
+  if (copySkippedBtn) copySkippedBtn.onclick = function() { copySimpleList('Skipped', skippedList, this); };
+  if (copyFailedBtn) copyFailedBtn.onclick = function() { copySimpleList('Failed', failedList, this); };
+  if (dlAllBtn) dlAllBtn.onclick = function() {
+    const report = { timestamp: new Date().toISOString(), messageTemplate, sent: sentList, skipped: skippedList, failed: failedList };
+    const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'dm_results_' + Date.now() + '.json';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  if (openWinBtn) {
+    openWinBtn.onclick = () => {
+      const firstUser = targets[currentIndex] ? stripAt(targets[currentIndex].username) : '';
+      const url = firstUser ? ('https://www.instagram.com/' + encodeURIComponent(firstUser) + '/') : 'https://www.instagram.com/direct/inbox/';
+      const w = openOrReuseDmWindow(url);
+      if (w) {
+        guideMsg.style.display = 'none';
+        isPaused = false;
+        toggleBtn.innerText = '⏸ Pause';
+        processNext();
+      } else {
+        alert('Popup still blocked! Please allow popups for instagram.com in your browser address bar.');
+      }
+    };
+  }
+
+  toggleBtn.onclick = () => {
+    if (toggleBtn.disabled) return;
+    if (!hasStarted || isPaused) {
+      hasStarted = true;
+      isPaused = false;
+      toggleBtn.innerText = '⏸ Pause';
+      // Pre-open reusable DM helper window synchronously inside user click if Visual DM mode selected
+      if ((modeSelect ? modeSelect.value : deliveryMode) === 'dom') {
+        const firstUser = targets[currentIndex] ? stripAt(targets[currentIndex].username) : '';
+        openOrReuseDmWindow(firstUser ? ('https://www.instagram.com/' + encodeURIComponent(firstUser) + '/') : 'https://www.instagram.com/direct/inbox/');
+      }
+      log('▶ DM Auto-Pilot started', '#58a6ff');
+      processNext();
+    } else {
+      isPaused = true;
+      toggleBtn.innerText = '▶ Resume';
+      substatusText.innerText = 'Paused by user';
+      log('⏸ Paused by user', '#e3b341');
+    }
+  };
+
+  stopBtn.onclick = () => {
+    isStopped = true;
+    isPaused = true;
+    statusText.innerText = '🛑 Automation Stopped';
+    substatusText.innerText = 'Stopped at ' + currentIndex + '/' + targets.length;
+    log('🛑 Stopped by user', '#ff7b72');
+    toggleBtn.disabled = true;
+    showResultsSection();
+  };
+
+  closeBtn.onclick = () => {
+    isStopped = true;
+    isPaused = true;
+    panel.remove();
+  };
+
+  log('💬 Ready with ' + targets.length + ' target(s). Click Start DM Auto-Pilot.', '#8b949e');
+})();`;
+}
