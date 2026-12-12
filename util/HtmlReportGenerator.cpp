@@ -1976,6 +1976,7 @@ bool HtmlReportGenerator::generateReport(const AuditDataset& dataset,
   let isPaused = true;
   let isStopped = false;
   let hasStarted = false;
+  let isProcessing = false;
   let currentIndex = 0;
   let sentCount = 0;
   let skippedCount = 0;
@@ -2217,40 +2218,61 @@ bool HtmlReportGenerator::generateReport(const AuditDataset& dataset,
            doc.querySelector('div[role="textbox"][contenteditable="true"]') ||
            doc.querySelector('textarea[placeholder*="Message" i]');
   }
+  function getComposerText(el) {
+    if (!el) return '';
+    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') return (el.value || '').trim();
+    const zwsp = String.fromCharCode(8203);
+    return (el.innerText || el.textContent || '').split(zwsp).join('').trim();
+  }
   async function insertComposerText(win, doc, composer, value) {
     if (!composer) return false;
     if (composer.tagName === 'TEXTAREA' || composer.tagName === 'INPUT') {
       composer.focus();
       composer.select();
-      let ok = false;
-      try { ok = doc.execCommand('insertText', false, value); } catch(e) {}
-      if (!ok || composer.value !== value) {
+      try { doc.execCommand('insertText', false, value); } catch(e) {}
+      await sleep(80);
+      if (composer.value !== value) {
         if (composer._valueTracker) composer._valueTracker.setValue('');
         const setter = Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, 'value');
         if (setter && setter.set) setter.set.call(composer, value);
         else composer.value = value;
         composer.dispatchEvent(new win.InputEvent('input', { bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: value }));
       }
-      return ((composer.value || '').trim().length > 0);
+      return (getComposerText(composer).length > 0);
     }
     try {
+      const wanted = String(value || '').trim();
+      if (getComposerText(composer) === wanted) return true;
       composer.focus();
+      const sel = win.getSelection();
+      if (getComposerText(composer).length > 0) {
+        const clearRange = doc.createRange();
+        clearRange.selectNodeContents(composer);
+        if (sel) { sel.removeAllRanges(); sel.addRange(clearRange); }
+        try { doc.execCommand('delete', false, null); } catch(e) {}
+        await sleep(80);
+      }
       const range = doc.createRange();
       range.selectNodeContents(composer);
       range.collapse(false);
-      const sel = win.getSelection();
       if (sel) { sel.removeAllRanges(); sel.addRange(range); }
-      let typed = false;
-      try { typed = doc.execCommand('insertText', false, value); } catch(e) {}
-      if (!typed || (composer.innerText || '').trim() === '') {
-        composer.dispatchEvent(new win.InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: value }));
-        await sleep(120);
-      }
-      if ((composer.innerText || '').trim() === '') {
-        composer.textContent = value;
-        composer.dispatchEvent(new win.InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: value }));
-      }
-      return ((composer.innerText || '').trim().length > 0);
+      try { doc.execCommand('insertText', false, value); } catch(e) {}
+      await sleep(180);
+      if (getComposerText(composer).length > 0) return true;
+      composer.dispatchEvent(new win.InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: value }));
+      await sleep(180);
+      if (getComposerText(composer).length > 0) return true;
+      try {
+        const dt = new win.DataTransfer();
+        dt.setData('text/plain', value);
+        composer.dispatchEvent(new win.ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
+        await sleep(180);
+      } catch(e) {}
+      if (getComposerText(composer).length > 0) return true;
+      composer.textContent = value;
+      composer.dispatchEvent(new win.InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: value }));
+      await sleep(100);
+      return (getComposerText(composer).length > 0);
     } catch(e) { return false; }
   }
   async function sendDmViaDom(target, text) {
@@ -2313,55 +2335,59 @@ bool HtmlReportGenerator::generateReport(const AuditDataset& dataset,
     else composer.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
     const vStart = Date.now();
     while (Date.now() - vStart < 4500) {
-      const val = (composer.tagName === 'TEXTAREA' ? composer.value : composer.innerText) || '';
-      if (val.trim() === '') return { success: true, via: 'dom' };
+      if (getComposerText(composer) === '') return { success: true, via: 'dom' };
       await sleep(250);
     }
     return { failed: true, message: 'Could not confirm DM send' };
   }
   async function processNext() {
-    if (isPaused || isStopped || currentIndex >= targets.length) return;
-    const t = targets[currentIndex];
-    const cleanUser = stripAt(t.username);
-    const csrf = getCsrfToken();
-    if (!csrf) { statusText.innerText = '❌ Please log in to instagram.com'; return; }
-    const msgToSend = renderMessageForTarget(t);
-    const activeMode = modeSelect ? modeSelect.value : deliveryMode;
-    statusText.innerText = 'Messaging @' + cleanUser + ' (' + (currentIndex + 1) + '/' + targets.length + ')...';
-    let res = activeMode === 'smart' ? await sendDmViaApi(t, msgToSend, csrf) : await sendDmViaDom(t, msgToSend);
-    if (activeMode === 'smart' && res && res.fallbackToDom) res = await sendDmViaDom(t, msgToSend);
-    if (res && res.paused) return;
-    if (res && res.needsWindow) {
-      isPaused = true;
-      toggleBtn.innerText = '▶ Resume';
-      guideMsg.style.display = 'block';
-      statusText.innerText = '🪟 Click Open DM Helper Window above';
-      return;
-    }
-    if (res && res.rateLimited) {
-      statusText.innerText = '⚠️ Rate limited — cooling down 60s...';
-      await sleep(60000);
-      if (!isPaused && !isStopped) processNext();
-      return;
-    }
-    if (res && res.success) { sentCount++; sentList.push(cleanUser); guideMsg.style.display = 'none'; log('✓ @' + cleanUser + ': sent', '#3fb950'); }
-    else if (res && res.skipped) { skippedCount++; skippedList.push(cleanUser); log('⏭ @' + cleanUser + ': ' + res.message, '#e3b341'); }
-    else { failedCount++; failedList.push(cleanUser); log('✗ @' + cleanUser + ': ' + ((res && res.message) || 'failed'), '#ff7b72'); }
-    currentIndex++;
-    updateCounts();
-    progBar.style.width = Math.round((currentIndex / targets.length) * 100) + '%';
-    if (currentIndex < targets.length) {
-      let remaining = Math.round(getDelay() / 1000);
-      const timer = setInterval(() => {
-        if (isPaused || isStopped) { clearInterval(timer); return; }
-        remaining--;
-        if (remaining > 0) substatusText.innerText = 'Next message in ' + remaining + 's...';
-        else { clearInterval(timer); processNext(); }
-      }, 1000);
-    } else {
-      statusText.innerText = '🎉 DM Queue Complete!';
-      substatusText.innerText = sentCount + ' sent · ' + skippedCount + ' skipped · ' + failedCount + ' failed';
-      toggleBtn.disabled = true;
+    if (isProcessing || isPaused || isStopped || currentIndex >= targets.length) return;
+    isProcessing = true;
+    try {
+      const t = targets[currentIndex];
+      const cleanUser = stripAt(t.username);
+      const csrf = getCsrfToken();
+      if (!csrf) { statusText.innerText = '❌ Please log in to instagram.com'; return; }
+      const msgToSend = renderMessageForTarget(t);
+      const activeMode = modeSelect ? modeSelect.value : deliveryMode;
+      statusText.innerText = 'Messaging @' + cleanUser + ' (' + (currentIndex + 1) + '/' + targets.length + ')...';
+      let res = activeMode === 'smart' ? await sendDmViaApi(t, msgToSend, csrf) : await sendDmViaDom(t, msgToSend);
+      if (activeMode === 'smart' && res && res.fallbackToDom) res = await sendDmViaDom(t, msgToSend);
+      if (res && res.paused) return;
+      if (res && res.needsWindow) {
+        isPaused = true;
+        toggleBtn.innerText = '▶ Resume';
+        guideMsg.style.display = 'block';
+        statusText.innerText = '🪟 Click Open DM Helper Window above';
+        return;
+      }
+      if (res && res.rateLimited) {
+        statusText.innerText = '⚠️ Rate limited — cooling down 60s...';
+        await sleep(60000);
+        if (!isPaused && !isStopped) { isProcessing = false; processNext(); }
+        return;
+      }
+      if (res && res.success) { sentCount++; sentList.push(cleanUser); guideMsg.style.display = 'none'; log('✓ @' + cleanUser + ': sent', '#3fb950'); }
+      else if (res && res.skipped) { skippedCount++; skippedList.push(cleanUser); log('⏭ @' + cleanUser + ': ' + res.message, '#e3b341'); }
+      else { failedCount++; failedList.push(cleanUser); log('✗ @' + cleanUser + ': ' + ((res && res.message) || 'failed'), '#ff7b72'); }
+      currentIndex++;
+      updateCounts();
+      progBar.style.width = Math.round((currentIndex / targets.length) * 100) + '%';
+      if (currentIndex < targets.length) {
+        let remaining = Math.round(getDelay() / 1000);
+        const timer = setInterval(() => {
+          if (isPaused || isStopped) { clearInterval(timer); return; }
+          remaining--;
+          if (remaining > 0) substatusText.innerText = 'Next message in ' + remaining + 's...';
+          else { clearInterval(timer); processNext(); }
+        }, 1000);
+      } else {
+        statusText.innerText = '🎉 DM Queue Complete!';
+        substatusText.innerText = sentCount + ' sent · ' + skippedCount + ' skipped · ' + failedCount + ' failed';
+        toggleBtn.disabled = true;
+      }
+    } finally {
+      isProcessing = false;
     }
   }
   if (openWinBtn) openWinBtn.onclick = () => {

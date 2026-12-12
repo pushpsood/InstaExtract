@@ -1160,6 +1160,7 @@ function generateBulkMessageScript(targets, messageTemplate, speed, mode) {
   let isPaused = true;
   let isStopped = false;
   let hasStarted = false;
+  let isProcessing = false;
   let currentIndex = 0;
   let sentCount = 0;
   let skippedCount = 0;
@@ -1507,14 +1508,23 @@ function generateBulkMessageScript(targets, messageTemplate, speed, mode) {
            doc.querySelector('textarea[aria-label*="Message" i]');
   }
 
+  function getComposerText(el) {
+    if (!el) return '';
+    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+      return (el.value || '').trim();
+    }
+    const zwsp = String.fromCharCode(8203);
+    return (el.innerText || el.textContent || '').split(zwsp).join('').trim();
+  }
+
   async function setInputSafe(win, doc, input, value) {
     if (!input) return;
     try {
       input.focus();
       input.select();
-      let ok = false;
-      try { ok = doc.execCommand('insertText', false, value); } catch(e) {}
-      if (!ok || input.value !== value) {
+      try { doc.execCommand('insertText', false, value); } catch(e) {}
+      await sleep(80);
+      if (input.value !== value) {
         if (input._valueTracker) {
           input._valueTracker.setValue(value === '' ? '__cleared__' : '');
         }
@@ -1532,57 +1542,73 @@ function generateBulkMessageScript(targets, messageTemplate, speed, mode) {
     if (!composer) return false;
     if (composer.tagName === 'TEXTAREA' || composer.tagName === 'INPUT') {
       await setInputSafe(win, doc, composer, value);
-      return ((composer.value || '').trim().length > 0);
+      return (getComposerText(composer).length > 0);
     }
 
     try {
+      const wanted = String(value || '').trim();
+      if (getComposerText(composer) === wanted) return true;
+
       composer.focus();
+      const sel = win.getSelection();
+      if (getComposerText(composer).length > 0) {
+        const clearRange = doc.createRange();
+        clearRange.selectNodeContents(composer);
+        if (sel) {
+          sel.removeAllRanges();
+          sel.addRange(clearRange);
+        }
+        try { doc.execCommand('delete', false, null); } catch(e) {}
+        await sleep(80);
+      }
+
       const range = doc.createRange();
       range.selectNodeContents(composer);
       range.collapse(false);
-      const sel = win.getSelection();
       if (sel) {
         sel.removeAllRanges();
         sel.addRange(range);
       }
-      let typed = false;
-      try {
-        typed = doc.execCommand('insertText', false, value);
-      } catch(e) {}
 
-      if (!typed || (composer.innerText || '').trim() === '') {
-        composer.dispatchEvent(new win.InputEvent('beforeinput', {
+      // Attempt 1: Native execCommand (Lexical handles its beforeinput event and often returns false even when successful!)
+      try { doc.execCommand('insertText', false, value); } catch(e) {}
+      await sleep(180);
+      if (getComposerText(composer).length > 0) return true;
+
+      // Attempt 2: Synthetic beforeinput ONLY if composer is still empty after Lexical commit
+      composer.dispatchEvent(new win.InputEvent('beforeinput', {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        inputType: 'insertText',
+        data: value
+      }));
+      await sleep(180);
+      if (getComposerText(composer).length > 0) return true;
+
+      // Attempt 3: Synthetic paste ONLY if still empty
+      try {
+        const dt = new win.DataTransfer();
+        dt.setData('text/plain', value);
+        composer.dispatchEvent(new win.ClipboardEvent('paste', {
           bubbles: true,
           cancelable: true,
-          composed: true,
-          inputType: 'insertText',
-          data: value
+          clipboardData: dt
         }));
-        await sleep(120);
-      }
+        await sleep(180);
+      } catch(e) {}
+      if (getComposerText(composer).length > 0) return true;
 
-      if ((composer.innerText || '').trim() === '') {
-        try {
-          const dt = new win.DataTransfer();
-          dt.setData('text/plain', value);
-          composer.dispatchEvent(new win.ClipboardEvent('paste', {
-            bubbles: true,
-            cancelable: true,
-            clipboardData: dt
-          }));
-        } catch(e) {}
-      }
-
-      if ((composer.innerText || '').trim() === '') {
-        composer.textContent = value;
-        composer.dispatchEvent(new win.InputEvent('input', {
-          bubbles: true,
-          composed: true,
-          inputType: 'insertText',
-          data: value
-        }));
-      }
-      return ((composer.innerText || '').trim().length > 0);
+      // Attempt 4: Direct textContent fallback ONLY if still empty
+      composer.textContent = value;
+      composer.dispatchEvent(new win.InputEvent('input', {
+        bubbles: true,
+        composed: true,
+        inputType: 'insertText',
+        data: value
+      }));
+      await sleep(100);
+      return (getComposerText(composer).length > 0);
     } catch(e) {
       return false;
     }
@@ -1793,10 +1819,7 @@ function generateBulkMessageScript(targets, messageTemplate, speed, mode) {
     const verifyStart = Date.now();
     while (Date.now() - verifyStart < 4500) {
       try {
-        const val = composer.tagName === 'TEXTAREA' || composer.tagName === 'INPUT'
-          ? (composer.value || '').trim()
-          : (composer.innerText || '').trim();
-        if (val === '') {
+        if (getComposerText(composer) === '') {
           return { success: true, via: 'dom' };
         }
       } catch(e) {}
@@ -1822,116 +1845,125 @@ function generateBulkMessageScript(targets, messageTemplate, speed, mode) {
   }
 
   async function processNext() {
-    if (isPaused || isStopped || currentIndex >= targets.length) return;
-    const t = targets[currentIndex];
-    const cleanUser = stripAt(t.username);
-    const csrf = getCsrfToken();
+    if (isProcessing || isPaused || isStopped || currentIndex >= targets.length) return;
+    isProcessing = true;
+    try {
+      const t = targets[currentIndex];
+      const cleanUser = stripAt(t.username);
+      const csrf = getCsrfToken();
 
-    if (!csrf) {
-      statusText.innerHTML = '<span style="color:#ff7b72;">❌ Authentication Error</span>';
-      substatusText.innerText = 'Please make sure you are logged in to instagram.com!';
-      return;
-    }
+      if (!csrf) {
+        statusText.innerHTML = '<span style="color:#ff7b72;">❌ Authentication Error</span>';
+        substatusText.innerText = 'Please make sure you are logged in to instagram.com!';
+        return;
+      }
 
-    const viewerId = getViewerId();
-    if (viewerId && t.pk && String(t.pk) === String(viewerId)) {
-      skippedCount++;
-      skippedList.push(cleanUser);
-      log('⏭ @' + cleanUser + ': Skipped (your own account)', '#e3b341');
+      const viewerId = getViewerId();
+      if (viewerId && t.pk && String(t.pk) === String(viewerId)) {
+        skippedCount++;
+        skippedList.push(cleanUser);
+        log('⏭ @' + cleanUser + ': Skipped (your own account)', '#e3b341');
+        currentIndex++;
+        updateCounts();
+        progBar.style.width = Math.round((currentIndex / targets.length) * 100) + '%';
+        isProcessing = false;
+        processNext();
+        return;
+      }
+
+      const msgToSend = renderMessageForTarget(t);
+      const activeMode = modeSelect ? modeSelect.value : deliveryMode;
+
+      statusText.innerText = 'Messaging @' + cleanUser + ' (' + (currentIndex + 1) + '/' + targets.length + ')...';
+      substatusText.innerText = activeMode === 'dom' ? 'Opening profile & DM composer...' : 'Attempting authenticated Direct delivery...';
+      log('[' + (currentIndex + 1) + '/' + targets.length + '] Sending DM to @' + cleanUser + '...', '#58a6ff');
+
+      let res = null;
+      if (activeMode === 'smart') {
+        res = await sendDmViaApi(t, msgToSend, csrf);
+        if (res && res.fallbackToDom) {
+          substatusText.innerText = 'Switching to DM Helper Window for @' + cleanUser + '...';
+          res = await sendDmViaDom(t, msgToSend);
+        }
+      } else {
+        res = await sendDmViaDom(t, msgToSend);
+      }
+
+      if (res && res.paused) return;
+
+      if (res && res.needsWindow) {
+        isPaused = true;
+        toggleBtn.innerText = '▶ Resume';
+        guideMsg.style.display = 'block';
+        statusText.innerHTML = '<span style="color:#58a6ff;">🪟 Click "Open DM Helper Window & Resume" above!</span>';
+        substatusText.innerText = 'Browser blocked automatic popup; 1 click grants permission for all remaining messages.';
+        log('🪟 Waiting for user click to open DM Helper Window...', '#58a6ff');
+        return;
+      }
+
+      if (res && res.rateLimited) {
+        statusText.innerHTML = '<span style="color:#ff7b72;">⚠️ Instagram Action Limit Detected</span>';
+        substatusText.innerText = 'Cooling down 60s to protect your account...';
+        log('⚠️ Action limit detected! Cooling down 60s...', '#ff7b72');
+        await sleep(60000);
+        if (!isPaused && !isStopped) {
+          isProcessing = false;
+          processNext();
+        }
+        return;
+      }
+
+      if (res && res.success) {
+        sentCount++;
+        sentList.push(cleanUser);
+        guideMsg.style.display = 'none';
+        const viaTxt = res.via === 'api' ? ' (⚡ API)' : ' (🪟 UI)';
+        statusText.innerHTML = '<span style="color:#3fb950;">✓ Sent DM to @' + cleanUser + viaTxt + '</span>';
+        substatusText.innerText = sentCount + ' sent so far';
+        log('✓ @' + cleanUser + ': DM sent' + viaTxt, '#3fb950');
+      } else if (res && res.skipped) {
+        skippedCount++;
+        skippedList.push(cleanUser);
+        statusText.innerHTML = '<span style="color:#e3b341;">⏭ Skipped @' + cleanUser + '</span>';
+        substatusText.innerText = res.message || 'Skipped';
+        log('⏭ @' + cleanUser + ': ' + (res.message || 'Skipped'), '#e3b341');
+      } else {
+        failedCount++;
+        failedList.push(cleanUser);
+        statusText.innerHTML = '<span style="color:#ff7b72;">✗ Failed @' + cleanUser + '</span>';
+        substatusText.innerText = (res && res.message) || 'Could not send message';
+        log('✗ @' + cleanUser + ': ' + ((res && res.message) || 'Failed'), '#ff7b72');
+      }
+
       currentIndex++;
       updateCounts();
       progBar.style.width = Math.round((currentIndex / targets.length) * 100) + '%';
-      processNext();
-      return;
-    }
 
-    const msgToSend = renderMessageForTarget(t);
-    const activeMode = modeSelect ? modeSelect.value : deliveryMode;
-
-    statusText.innerText = 'Messaging @' + cleanUser + ' (' + (currentIndex + 1) + '/' + targets.length + ')...';
-    substatusText.innerText = activeMode === 'dom' ? 'Opening profile & DM composer...' : 'Attempting authenticated Direct delivery...';
-    log('[' + (currentIndex + 1) + '/' + targets.length + '] Sending DM to @' + cleanUser + '...', '#58a6ff');
-
-    let res = null;
-    if (activeMode === 'smart') {
-      res = await sendDmViaApi(t, msgToSend, csrf);
-      if (res && res.fallbackToDom) {
-        substatusText.innerText = 'Switching to DM Helper Window for @' + cleanUser + '...';
-        res = await sendDmViaDom(t, msgToSend);
+      if (currentIndex < targets.length) {
+        const delay = getDelay();
+        let remaining = Math.round(delay / 1000);
+        const nextUser = stripAt(targets[currentIndex].username);
+        log('⏳ Pacing delay ' + remaining + 's before @' + nextUser + '...', '#8b949e');
+        const timer = setInterval(() => {
+          if (isPaused || isStopped) { clearInterval(timer); return; }
+          remaining--;
+          if (remaining > 0) {
+            substatusText.innerText = 'Next message (@' + nextUser + ') in ' + remaining + 's...';
+          } else {
+            clearInterval(timer);
+            processNext();
+          }
+        }, 1000);
+      } else {
+        statusText.innerHTML = '<span style="color:#3fb950; font-weight:700;">🎉 DM Queue Complete!</span>';
+        substatusText.innerText = sentCount + ' sent · ' + skippedCount + ' skipped · ' + failedCount + ' failed';
+        log('🎉 Finished queue: ' + sentCount + ' sent, ' + skippedCount + ' skipped, ' + failedCount + ' failed.', '#3fb950');
+        toggleBtn.innerText = '✓ Finished';
+        toggleBtn.disabled = true;
+        showResultsSection();
       }
-    } else {
-      res = await sendDmViaDom(t, msgToSend);
-    }
-
-    if (res && res.paused) return;
-
-    if (res && res.needsWindow) {
-      isPaused = true;
-      toggleBtn.innerText = '▶ Resume';
-      guideMsg.style.display = 'block';
-      statusText.innerHTML = '<span style="color:#58a6ff;">🪟 Click "Open DM Helper Window & Resume" above!</span>';
-      substatusText.innerText = 'Browser blocked automatic popup; 1 click grants permission for all remaining messages.';
-      log('🪟 Waiting for user click to open DM Helper Window...', '#58a6ff');
-      return;
-    }
-
-    if (res && res.rateLimited) {
-      statusText.innerHTML = '<span style="color:#ff7b72;">⚠️ Instagram Action Limit Detected</span>';
-      substatusText.innerText = 'Cooling down 60s to protect your account...';
-      log('⚠️ Action limit detected! Cooling down 60s...', '#ff7b72');
-      await sleep(60000);
-      if (!isPaused && !isStopped) processNext();
-      return;
-    }
-
-    if (res && res.success) {
-      sentCount++;
-      sentList.push(cleanUser);
-      guideMsg.style.display = 'none';
-      const viaTxt = res.via === 'api' ? ' (⚡ API)' : ' (🪟 UI)';
-      statusText.innerHTML = '<span style="color:#3fb950;">✓ Sent DM to @' + cleanUser + viaTxt + '</span>';
-      substatusText.innerText = sentCount + ' sent so far';
-      log('✓ @' + cleanUser + ': DM sent' + viaTxt, '#3fb950');
-    } else if (res && res.skipped) {
-      skippedCount++;
-      skippedList.push(cleanUser);
-      statusText.innerHTML = '<span style="color:#e3b341;">⏭ Skipped @' + cleanUser + '</span>';
-      substatusText.innerText = res.message || 'Skipped';
-      log('⏭ @' + cleanUser + ': ' + (res.message || 'Skipped'), '#e3b341');
-    } else {
-      failedCount++;
-      failedList.push(cleanUser);
-      statusText.innerHTML = '<span style="color:#ff7b72;">✗ Failed @' + cleanUser + '</span>';
-      substatusText.innerText = (res && res.message) || 'Could not send message';
-      log('✗ @' + cleanUser + ': ' + ((res && res.message) || 'Failed'), '#ff7b72');
-    }
-
-    currentIndex++;
-    updateCounts();
-    progBar.style.width = Math.round((currentIndex / targets.length) * 100) + '%';
-
-    if (currentIndex < targets.length) {
-      const delay = getDelay();
-      let remaining = Math.round(delay / 1000);
-      const nextUser = stripAt(targets[currentIndex].username);
-      log('⏳ Pacing delay ' + remaining + 's before @' + nextUser + '...', '#8b949e');
-      const timer = setInterval(() => {
-        if (isPaused || isStopped) { clearInterval(timer); return; }
-        remaining--;
-        if (remaining > 0) {
-          substatusText.innerText = 'Next message (@' + nextUser + ') in ' + remaining + 's...';
-        } else {
-          clearInterval(timer);
-          processNext();
-        }
-      }, 1000);
-    } else {
-      statusText.innerHTML = '<span style="color:#3fb950; font-weight:700;">🎉 DM Queue Complete!</span>';
-      substatusText.innerText = sentCount + ' sent · ' + skippedCount + ' skipped · ' + failedCount + ' failed';
-      log('🎉 Finished queue: ' + sentCount + ' sent, ' + skippedCount + ' skipped, ' + failedCount + ' failed.', '#3fb950');
-      toggleBtn.innerText = '✓ Finished';
-      toggleBtn.disabled = true;
-      showResultsSection();
+    } finally {
+      isProcessing = false;
     }
   }
 
