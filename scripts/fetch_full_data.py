@@ -43,8 +43,10 @@ def parse_user_obj(u):
     profile_pic_url = u.get('profile_pic_url', '')
     has_anon_pic = bool(u.get('has_anonymous_profile_picture', False))
     latest_reel = int(u.get('latest_reel_media', 0) or 0)
-    follower_count = u.get('follower_count') or u.get('followerCount') or -1
-    following_count = u.get('following_count') or u.get('followingCount') or -1
+    raw_fc = u.get('follower_count') if u.get('follower_count') is not None else u.get('followerCount')
+    raw_flc = u.get('following_count') if u.get('following_count') is not None else u.get('followingCount')
+    follower_count = int(raw_fc) if isinstance(raw_fc, (int, float)) and raw_fc >= 0 else -1
+    following_count = int(raw_flc) if isinstance(raw_flc, (int, float)) and raw_flc >= 0 else -1
 
     return {
         'pk': pk,
@@ -93,8 +95,8 @@ def resolve_target_profile(username, headers, cookies):
                     'isPrivate': bool(u.get('is_private', False)),
                     'isVerified': bool(u.get('is_verified', False)),
                     'profilePicUrl': u.get('profile_pic_url', ''),
-                    'followersCount': int(u.get('edge_followed_by', {}).get('count', 0)),
-                    'followingCount': int(u.get('edge_follow', {}).get('count', 0))
+                    'followersCount': int((u.get('edge_followed_by') or {}).get('count') or 0),
+                    'followingCount': int((u.get('edge_follow') or {}).get('count') or 0)
                 }
         except Exception:
             pass

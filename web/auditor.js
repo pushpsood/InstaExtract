@@ -119,6 +119,30 @@
   };
 
   const sleep = (ms) => new Promise(res => setTimeout(res, ms));
+  const openedDashboardWindows = new Set();
+
+  function pickValidCount(...vals) {
+    for (const v of vals) {
+      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return v;
+      if (typeof v === 'string' && /^[0-9]+$/.test(v.trim())) return parseInt(v.trim(), 10);
+    }
+    return null;
+  }
+
+  function isAllowedDashboardOrigin(origin, source) {
+    if (source && openedDashboardWindows.has(source)) return true;
+    if (!origin) return false;
+    if (origin === 'https://instaextract.in' || origin === 'https://www.instaextract.in') return true;
+    if (/^https:\/\/[a-z0-9-]+\.cloudfront\.net$/i.test(origin)) return true;
+    if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) return true;
+    return false;
+  }
+
+  async function safeParseIgJson(res) {
+    let raw = await res.text();
+    if (raw && raw.startsWith('for (;;);')) raw = raw.substring(9).trim();
+    return JSON.parse(raw);
+  }
 
   // 2. Resolve CSRF Token and Viewer Profile
   function getCsrfToken() {
@@ -242,9 +266,11 @@
       });
 
       if (res.ok) {
-        const d = await res.json();
+        const d = await safeParseIgJson(res);
         const u = d.data?.user;
         if (u) {
+          const fCnt = pickValidCount(u.edge_followed_by?.count, u.follower_count, u.followers_count);
+          const flCnt = pickValidCount(u.edge_follow?.count, u.following_count);
           return {
             userId: String(u.id || u.pk),
             username: u.username || cleanUser,
@@ -252,8 +278,8 @@
             isPrivate: !!u.is_private,
             isVerified: !!u.is_verified,
             profilePicUrl: u.profile_pic_url || '',
-            followersCount: u.edge_followed_by?.count || 0,
-            followingCount: u.edge_follow?.count || 0
+            followersCount: fCnt !== null ? fCnt : 0,
+            followingCount: flCnt !== null ? flCnt : 0
           };
         }
       }
@@ -352,6 +378,8 @@
       const list = data.users || [];
       for (const u of list) {
         if (users.length >= actualLimit) break;
+        const fCnt = pickValidCount(u.follower_count, u.followerCount, u.edge_followed_by?.count);
+        const flCnt = pickValidCount(u.following_count, u.followingCount, u.edge_follow?.count);
         users.push({
           username: u.username,
           pk: String(u.pk),
@@ -361,8 +389,8 @@
           profilePicUrl: u.profile_pic_url || '',
           hasAnonymousProfilePicture: !!u.has_anonymous_profile_picture,
           latestReelMedia: u.latest_reel_media || 0,
-          followerCount: u.follower_count || u.followerCount || -1,
-          followingCount: u.following_count || u.followingCount || -1
+          followerCount: fCnt !== null ? fCnt : -1,
+          followingCount: flCnt !== null ? flCnt : -1
         });
       }
 
@@ -540,21 +568,26 @@
 
       progressEl.style.width = '100%';
       statusEl.innerText = `✅ Audit Complete for @${activeUsername}!`;
-      substatusEl.innerText = `Found ${notFollowingBack.length} non-mutuals (${mutuals.length} mutuals, ${fans.length} fans).`;
+      substatusEl.innerText = `Found ${notFollowingBack.length} non-mutuals (${mutuals.length} mutuals, ${fans.length} fans). Keep this tab open for live 📊 Check Stats.`;
 
       // Launch Dashboard with Zero-CSP window transfer
       const serialized = JSON.stringify(resultDataset);
-      const dashboardUrl = 'https://instaextract.in/dashboard.html';
+      const dashboardUrl = config.dashboardUrl || 'https://instaextract.in/dashboard.html';
+      let dashboardOrigin = 'https://instaextract.in';
+      try {
+        dashboardOrigin = new URL(dashboardUrl).origin;
+      } catch(e) {}
 
       function openDashboardWindow() {
         const win = window.open(dashboardUrl, '_blank');
         if (win) {
+          openedDashboardWindows.add(win);
           win.name = serialized; // Transferred via window.name (immune to CSP & CORS)
           let attempts = 0;
           const interval = setInterval(() => {
             attempts++;
             try {
-              win.postMessage({ type: 'INSTA_DATASET', data: resultDataset }, 'https://instaextract.in');
+              win.postMessage({ type: 'INSTA_DATASET', data: resultDataset }, dashboardOrigin);
             } catch(e) {}
             if (attempts >= 10) clearInterval(interval);
           }, 500);
@@ -632,6 +665,154 @@
       isRunning = false;
     }
   }
+
+  // 6. Live Stats Bridge for Dashboard "📊 Check Stats" requests
+  async function fetchUserStatsLive(username, pk, csrf) {
+    const cleanUser = String(username || '').replace(/^@+/, '').trim().toLowerCase();
+    let resolvedPk = pk ? String(pk).trim() : '';
+    if (!cleanUser && !resolvedPk) {
+      return { success: false, error: 'Missing username' };
+    }
+
+    const activeCsrf = csrf || getCsrfToken();
+    const headers = {
+      'x-ig-app-id': '936619743392459',
+      'x-asbd-id': '129477',
+      'x-requested-with': 'XMLHttpRequest'
+    };
+    if (activeCsrf) headers['x-csrftoken'] = activeCsrf;
+
+    let lastStatus = 0;
+    let rateLimited = false;
+
+    if (cleanUser) {
+      try {
+        const res = await fetch(`/api/v1/users/web_profile_info/?username=${encodeURIComponent(cleanUser)}`, {
+          credentials: 'include',
+          headers
+        });
+        lastStatus = res.status;
+        if (res.status === 429) rateLimited = true;
+        if (res.ok) {
+          const d = await safeParseIgJson(res);
+          const u = d?.data?.user || d?.user;
+          if (u) {
+            if (!resolvedPk && (u.id || u.pk)) resolvedPk = String(u.id || u.pk);
+            const fCnt = pickValidCount(u.edge_followed_by?.count, u.follower_count, u.followers_count);
+            const flCnt = pickValidCount(u.edge_follow?.count, u.following_count);
+            if (fCnt !== null && flCnt !== null) {
+              return {
+                success: true,
+                username: u.username || cleanUser,
+                pk: resolvedPk,
+                followerCount: fCnt,
+                followingCount: flCnt,
+                isPrivate: typeof u.is_private === 'boolean' ? u.is_private : undefined,
+                isVerified: typeof u.is_verified === 'boolean' ? u.is_verified : undefined,
+                fullName: typeof u.full_name === 'string' ? u.full_name : undefined
+              };
+            }
+          }
+        }
+      } catch(e) {}
+    }
+
+    if (!resolvedPk && cleanUser && !rateLimited) {
+      try {
+        const sRes = await fetch(`/api/v1/web/search/topsearch/?query=${encodeURIComponent(cleanUser)}`, {
+          credentials: 'include',
+          headers
+        });
+        if (sRes.status === 429) rateLimited = true;
+        if (sRes.ok) {
+          const sData = await safeParseIgJson(sRes);
+          const hit = (sData.users || []).find(item => item?.user?.username?.toLowerCase() === cleanUser);
+          if (hit?.user && (hit.user.pk || hit.user.id)) {
+            resolvedPk = String(hit.user.pk || hit.user.id);
+          }
+        }
+      } catch(e) {}
+    }
+
+    if (resolvedPk && !rateLimited) {
+      try {
+        const infoRes = await fetch(`/api/v1/users/${encodeURIComponent(resolvedPk)}/info/`, {
+          credentials: 'include',
+          headers
+        });
+        lastStatus = infoRes.status;
+        if (infoRes.status === 429) rateLimited = true;
+        if (infoRes.ok) {
+          const infoData = await safeParseIgJson(infoRes);
+          const u = infoData?.user || infoData?.data?.user;
+          if (u) {
+            const fCnt = pickValidCount(u.follower_count, u.followers_count, u.edge_followed_by?.count);
+            const flCnt = pickValidCount(u.following_count, u.edge_follow?.count);
+            if (fCnt !== null && flCnt !== null) {
+              return {
+                success: true,
+                username: u.username || cleanUser,
+                pk: String(u.pk || u.id || resolvedPk),
+                followerCount: fCnt,
+                followingCount: flCnt,
+                isPrivate: typeof u.is_private === 'boolean' ? u.is_private : undefined,
+                isVerified: typeof u.is_verified === 'boolean' ? u.is_verified : undefined,
+                fullName: typeof u.full_name === 'string' ? u.full_name : undefined
+              };
+            }
+          }
+        }
+      } catch(e) {}
+    }
+
+    if (rateLimited) {
+      return { success: false, rateLimited: true, status: 429, error: 'Rate limited by Instagram (HTTP 429)' };
+    }
+    if (lastStatus === 401 || lastStatus === 403) {
+      return { success: false, authError: true, status: lastStatus, error: 'Instagram session expired or unauthorized' };
+    }
+    if (lastStatus === 404) {
+      return { success: false, notFound: true, status: 404, error: 'Profile not found or username changed' };
+    }
+    return { success: false, status: lastStatus, error: 'Could not retrieve live stats from Instagram' };
+  }
+
+  if (window.__instaExtractBridgeHandler) {
+    window.removeEventListener('message', window.__instaExtractBridgeHandler);
+  }
+  window.__instaExtractBridgeHandler = async function(event) {
+    const msg = event.data;
+    if (!msg || typeof msg !== 'object') return;
+    if (!isAllowedDashboardOrigin(event.origin, event.source)) return;
+
+    const replyOrigin = event.origin && event.origin !== 'null' ? event.origin : '*';
+
+    if (msg.type === 'INSTA_BRIDGE_PING') {
+      try {
+        event.source?.postMessage({
+          type: 'INSTA_BRIDGE_PONG',
+          requestId: msg.requestId || null
+        }, replyOrigin);
+      } catch(e) {}
+      return;
+    }
+
+    if (msg.type === 'INSTA_FETCH_USER_STATS') {
+      const requestId = msg.requestId;
+      const username = String(msg.username || '').replace(/^@+/, '').trim().toLowerCase();
+      const pk = msg.pk ? String(msg.pk).trim() : '';
+      const result = await fetchUserStatsLive(username, pk, getCsrfToken());
+      try {
+        event.source?.postMessage({
+          type: 'INSTA_USER_STATS_RESULT',
+          requestId,
+          requestedUsername: username,
+          ...result
+        }, replyOrigin);
+      } catch(e) {}
+    }
+  };
+  window.addEventListener('message', window.__instaExtractBridgeHandler);
 
   // Bind HUD start button
   startBtn.onclick = () => {

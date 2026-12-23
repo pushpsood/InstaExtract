@@ -2056,3 +2056,403 @@ function generateBulkMessageScript(targets, messageTemplate, speed, mode) {
   log('💬 Ready with ' + targets.length + ' target(s). Click Start DM Auto-Pilot.', '#8b949e');
 })();`;
 }
+
+// Standalone in-browser Live Profile Stats Fetcher + Bridge script generator
+function generateLiveStatsScript(targets, options) {
+  const opts = options || {};
+  const normalizedTargets = (targets || []).map(t => {
+    if (typeof t === 'string') return { username: t, pk: '' };
+    return {
+      username: String(t.username || ''),
+      pk: String(t.pk || '')
+    };
+  }).filter(t => t.username);
+
+  const dashboardUrl = String(opts.dashboardUrl || 'https://instaextract.in/dashboard.html');
+
+  return `(async function() {
+  const targets = ${JSON.stringify(normalizedTargets)};
+  const dashboardUrl = ${JSON.stringify(dashboardUrl)};
+  let isPaused = false;
+  let isStopped = false;
+  let currentIndex = 0;
+  let successCount = 0;
+  let failCount = 0;
+  const updates = [];
+  const openedDashboardWindows = new Set();
+
+  if (!window.location.hostname.includes('instagram.com')) {
+    alert('Please switch to your active tab on https://www.instagram.com where you are logged in, then paste this script in DevTools console!');
+    return;
+  }
+
+  const old = document.getElementById('insta-stats-suite');
+  if (old) old.remove();
+
+  const panel = document.createElement('div');
+  panel.id = 'insta-stats-suite';
+  panel.style.cssText = 'position:fixed; bottom:24px; right:24px; z-index:2147483647; background:#161b22; color:#f0f6fc; border:1px solid #30363d; border-radius:14px; padding:18px; font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; width:390px; max-height:90vh; overflow-y:auto; box-shadow:0 16px 48px rgba(0,0,0,0.85); font-size:13px; line-height:1.5; box-sizing:border-box;';
+  panel.innerHTML = [
+    '<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">',
+      '<div style="display:flex; align-items:center; gap:8px;">',
+        '<span style="font-size:18px;">📊</span>',
+        '<strong style="background:linear-gradient(45deg,#58a6ff,#bc1888);-webkit-background-clip:text;-webkit-text-fill-color:transparent; font-size:1.1rem; font-weight:700;">InstaExtract Live Stats</strong>',
+      '</div>',
+      '<button id="ies-close-btn" style="background:none;border:none;color:#8b949e;cursor:pointer;font-size:1.4rem;line-height:1;padding:0;" title="Close">&times;</button>',
+    '</div>',
+    '<div style="font-size:0.84rem; color:#8b949e; margin-bottom:8px; display:flex; justify-content:space-between;">',
+      '<span>Queue: <strong>' + targets.length + '</strong> profile(s)</span>',
+      '<span id="ies-counts" style="color:#58a6ff; font-weight:600;">0/' + targets.length + ' fetched</span>',
+    '</div>',
+    '<div id="ies-status" style="font-size:0.88rem; font-weight:600; margin-bottom:2px; color:#58a6ff;">Fetching live Instagram stats...</div>',
+    '<div id="ies-substatus" style="font-size:0.78rem; color:#8b949e; margin-bottom:8px;">Connecting with your residential session...</div>',
+    '<div style="height:6px; background:#30363d; border-radius:3px; overflow:hidden; margin-bottom:10px;">',
+      '<div id="ies-prog-bar" style="height:100%; width:0%; background:linear-gradient(45deg,#58a6ff,#3fb950); transition:width 0.3s;"></div>',
+    '</div>',
+    '<div id="ies-log" style="height:120px; overflow-y:auto; background:#0d1117; border:1px solid #30363d; border-radius:6px; padding:6px 8px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:11px; color:#8b949e; margin-bottom:10px; line-height:1.45; word-break:break-word;"></div>',
+    '<div style="display:flex; gap:8px; margin-bottom:8px;">',
+      '<button id="ies-toggle-btn" style="flex:1; background:#21262d; color:#f0f6fc; border:1px solid #30363d; border-radius:6px; padding:7px; font-weight:600; cursor:pointer; font-size:12px;">⏸ Pause</button>',
+      '<button id="ies-stop-btn" style="background:#21262d; color:#ff7b72; border:1px solid #30363d; border-radius:6px; padding:7px 14px; cursor:pointer; font-size:12px;">Stop</button>',
+    '</div>',
+    '<div id="ies-actions" style="display:none; flex-direction:column; gap:6px;">',
+      '<button id="ies-sync-btn" style="width:100%; background:linear-gradient(45deg,#3897f0,#833ab4,#e1306c); color:white; border:none; border-radius:7px; padding:9px; font-weight:700; cursor:pointer; font-size:12.5px;">🚀 Sync Stats &amp; Connect Dashboard</button>',
+      '<button id="ies-copy-btn" style="width:100%; background:#21262d; color:#c9d1d9; border:1px solid #30363d; border-radius:6px; padding:7px; font-size:11.5px; cursor:pointer;">📋 Copy Stats JSON</button>',
+    '</div>'
+  ].join('');
+  document.body.appendChild(panel);
+
+  const statusText = document.getElementById('ies-status');
+  const substatusText = document.getElementById('ies-substatus');
+  const countsText = document.getElementById('ies-counts');
+  const progBar = document.getElementById('ies-prog-bar');
+  const logBox = document.getElementById('ies-log');
+  const toggleBtn = document.getElementById('ies-toggle-btn');
+  const stopBtn = document.getElementById('ies-stop-btn');
+  const closeBtn = document.getElementById('ies-close-btn');
+  const actionsWrap = document.getElementById('ies-actions');
+  const syncBtn = document.getElementById('ies-sync-btn');
+  const copyBtn = document.getElementById('ies-copy-btn');
+
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+  function log(msg, color) {
+    if (!logBox) return;
+    const item = document.createElement('div');
+    if (color) item.style.color = color;
+    item.innerText = msg;
+    logBox.appendChild(item);
+    logBox.scrollTop = logBox.scrollHeight;
+  }
+
+  function stripAt(raw) {
+    let u = String(raw || '').trim();
+    while (u.startsWith('@')) u = u.slice(1);
+    return u.trim().toLowerCase();
+  }
+
+  function isDigits(s) {
+    if (!s) return false;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (c < 48 || c > 57) return false;
+    }
+    return true;
+  }
+
+  function pickValidCount() {
+    for (let i = 0; i < arguments.length; i++) {
+      const v = arguments[i];
+      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return v;
+      if (typeof v === 'string' && isDigits(v.trim())) return parseInt(v.trim(), 10);
+    }
+    return null;
+  }
+
+  function getCsrfToken() {
+    const parts = document.cookie.split(';');
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i].trim();
+      if (p.startsWith('csrftoken=')) return p.slice(10);
+    }
+    return '';
+  }
+
+  async function safeParseIgJson(res) {
+    let raw = await res.text();
+    if (raw && raw.startsWith('for (;;);')) raw = raw.substring(9).trim();
+    return JSON.parse(raw);
+  }
+
+  function isAllowedDashboardOrigin(origin, source) {
+    if (source && openedDashboardWindows.has(source)) return true;
+    if (!origin) return false;
+    if (origin === 'https://instaextract.in' || origin === 'https://www.instaextract.in') return true;
+    if (origin === 'http://localhost' || origin.startsWith('http://localhost:') || origin === 'http://127.0.0.1' || origin.startsWith('http://127.0.0.1:')) return true;
+    try {
+      const u = new URL(origin);
+      if (u.protocol === 'https:' && u.hostname.endsWith('.cloudfront.net')) return true;
+    } catch(e) {}
+    return false;
+  }
+
+  async function fetchUserStatsLive(username, pk) {
+    const cleanUser = stripAt(username);
+    let resolvedPk = pk ? String(pk).trim() : '';
+    if (!cleanUser && !resolvedPk) return { success: false, error: 'Missing username' };
+
+    const csrf = getCsrfToken();
+    const headers = {
+      'x-ig-app-id': '936619743392459',
+      'x-asbd-id': '129477',
+      'x-requested-with': 'XMLHttpRequest'
+    };
+    if (csrf) headers['x-csrftoken'] = csrf;
+
+    let lastStatus = 0;
+    let rateLimited = false;
+
+    if (cleanUser) {
+      try {
+        const res = await fetch('/api/v1/users/web_profile_info/?username=' + encodeURIComponent(cleanUser), {
+          credentials: 'include',
+          headers: headers
+        });
+        lastStatus = res.status;
+        if (res.status === 429) rateLimited = true;
+        if (res.ok) {
+          const d = await safeParseIgJson(res);
+          const u = (d && d.data && d.data.user) ? d.data.user : (d && d.user ? d.user : null);
+          if (u) {
+            if (!resolvedPk && (u.id || u.pk)) resolvedPk = String(u.id || u.pk);
+            const fCnt = pickValidCount(u.edge_followed_by && u.edge_followed_by.count, u.follower_count, u.followers_count);
+            const flCnt = pickValidCount(u.edge_follow && u.edge_follow.count, u.following_count);
+            if (fCnt !== null && flCnt !== null) {
+              return {
+                success: true,
+                username: u.username || cleanUser,
+                pk: resolvedPk,
+                followerCount: fCnt,
+                followingCount: flCnt,
+                isPrivate: typeof u.is_private === 'boolean' ? u.is_private : undefined,
+                isVerified: typeof u.is_verified === 'boolean' ? u.is_verified : undefined,
+                fullName: typeof u.full_name === 'string' ? u.full_name : undefined
+              };
+            }
+          }
+        }
+      } catch(e) {}
+    }
+
+    if (!resolvedPk && cleanUser && !rateLimited) {
+      try {
+        const sRes = await fetch('/api/v1/web/search/topsearch/?query=' + encodeURIComponent(cleanUser), {
+          credentials: 'include',
+          headers: headers
+        });
+        if (sRes.status === 429) rateLimited = true;
+        if (sRes.ok) {
+          const sData = await safeParseIgJson(sRes);
+          const list = sData && sData.users ? sData.users : [];
+          const hit = list.find(item => item && item.user && item.user.username && item.user.username.toLowerCase() === cleanUser);
+          if (hit && hit.user && (hit.user.pk || hit.user.id)) {
+            resolvedPk = String(hit.user.pk || hit.user.id);
+          }
+        }
+      } catch(e) {}
+    }
+
+    if (resolvedPk && !rateLimited) {
+      try {
+        const infoRes = await fetch('/api/v1/users/' + encodeURIComponent(resolvedPk) + '/info/', {
+          credentials: 'include',
+          headers: headers
+        });
+        lastStatus = infoRes.status;
+        if (infoRes.status === 429) rateLimited = true;
+        if (infoRes.ok) {
+          const infoData = await safeParseIgJson(infoRes);
+          const u = (infoData && infoData.user) ? infoData.user : (infoData && infoData.data && infoData.data.user ? infoData.data.user : null);
+          if (u) {
+            const fCnt = pickValidCount(u.follower_count, u.followers_count, u.edge_followed_by && u.edge_followed_by.count);
+            const flCnt = pickValidCount(u.following_count, u.edge_follow && u.edge_follow.count);
+            if (fCnt !== null && flCnt !== null) {
+              return {
+                success: true,
+                username: u.username || cleanUser,
+                pk: String(u.pk || u.id || resolvedPk),
+                followerCount: fCnt,
+                followingCount: flCnt,
+                isPrivate: typeof u.is_private === 'boolean' ? u.is_private : undefined,
+                isVerified: typeof u.is_verified === 'boolean' ? u.is_verified : undefined,
+                fullName: typeof u.full_name === 'string' ? u.full_name : undefined
+              };
+            }
+          }
+        }
+      } catch(e) {}
+    }
+
+    if (rateLimited) return { success: false, rateLimited: true, status: 429, error: 'Rate limited by Instagram (HTTP 429)' };
+    if (lastStatus === 401 || lastStatus === 403) return { success: false, authError: true, status: lastStatus, error: 'Session expired or unauthorized' };
+    if (lastStatus === 404) return { success: false, notFound: true, status: 404, error: 'Profile not found' };
+    return { success: false, status: lastStatus, error: 'Could not fetch live stats' };
+  }
+
+  // Install persistent bridge so newly synced dashboard tabs get live 1-click Check Stats
+  if (window.__instaExtractBridgeHandler) {
+    window.removeEventListener('message', window.__instaExtractBridgeHandler);
+  }
+  window.__instaExtractBridgeHandler = async function(event) {
+    const msg = event.data;
+    if (!msg || typeof msg !== 'object') return;
+    if (!isAllowedDashboardOrigin(event.origin, event.source)) return;
+    const replyOrigin = event.origin && event.origin !== 'null' ? event.origin : '*';
+
+    if (msg.type === 'INSTA_BRIDGE_PING') {
+      try {
+        event.source && event.source.postMessage({ type: 'INSTA_BRIDGE_PONG', requestId: msg.requestId || null }, replyOrigin);
+      } catch(e) {}
+      return;
+    }
+
+    if (msg.type === 'INSTA_FETCH_USER_STATS') {
+      const result = await fetchUserStatsLive(msg.username, msg.pk);
+      try {
+        event.source && event.source.postMessage({
+          type: 'INSTA_USER_STATS_RESULT',
+          requestId: msg.requestId,
+          requestedUsername: stripAt(msg.username),
+          ...result
+        }, replyOrigin);
+      } catch(e) {}
+    }
+  };
+  window.addEventListener('message', window.__instaExtractBridgeHandler);
+
+  function syncToDashboard() {
+    const patchPayload = { type: 'INSTA_STATS_PATCH', updates: updates };
+    const serialized = JSON.stringify(patchPayload);
+    let targetOrigin = 'https://instaextract.in';
+    try { targetOrigin = new URL(dashboardUrl).origin; } catch(e) {}
+    const win = window.open(dashboardUrl, '_blank');
+    if (win) {
+      openedDashboardWindows.add(win);
+      win.name = serialized;
+      let attempts = 0;
+      const timer = setInterval(() => {
+        attempts++;
+        try { win.postMessage(patchPayload, targetOrigin); } catch(e) {}
+        if (attempts >= 10) clearInterval(timer);
+      }, 450);
+      return true;
+    }
+    return false;
+  }
+
+  function showDoneActions() {
+    if (actionsWrap) actionsWrap.style.display = 'flex';
+    toggleBtn.disabled = true;
+    const autoSynced = updates.length > 0 ? syncToDashboard() : false;
+    if (autoSynced) {
+      substatusText.innerText = 'Synced ' + updates.length + ' profile(s) to dashboard! Keep this tab open for live Check Stats.';
+    } else if (updates.length > 0) {
+      substatusText.innerText = 'Click "Sync Stats & Connect Dashboard" below to apply updates.';
+    }
+  }
+
+  async function processNext() {
+    if (isPaused || isStopped || currentIndex >= targets.length) return;
+    const t = targets[currentIndex];
+    const clean = stripAt(t.username);
+    statusText.innerText = 'Checking @' + clean + ' (' + (currentIndex + 1) + '/' + targets.length + ')...';
+    substatusText.innerText = 'Querying live Instagram profile counts...';
+
+    let res = await fetchUserStatsLive(clean, t.pk);
+    if (res && res.rateLimited) {
+      statusText.innerHTML = '<span style="color:#ff7b72;">⚠️ Rate Limit Cooldown (35s)...</span>';
+      log('⚠️ HTTP 429 for @' + clean + '. Cooling down 35s...', '#ff7b72');
+      await sleep(35000);
+      if (isPaused || isStopped) return;
+      res = await fetchUserStatsLive(clean, t.pk);
+    }
+
+    if (res && res.success) {
+      successCount++;
+      updates.push({
+        username: res.username || clean,
+        requestedUsername: clean,
+        pk: res.pk || t.pk || '',
+        followerCount: res.followerCount,
+        followingCount: res.followingCount,
+        isPrivate: res.isPrivate,
+        isVerified: res.isVerified,
+        fullName: res.fullName
+      });
+      log('✓ @' + clean + ': ' + Number(res.followerCount).toLocaleString() + ' followers · ' + Number(res.followingCount).toLocaleString() + ' following', '#3fb950');
+    } else {
+      failCount++;
+      log('✗ @' + clean + ': ' + ((res && res.error) || 'Failed'), '#ff7b72');
+    }
+
+    currentIndex++;
+    countsText.innerText = currentIndex + '/' + targets.length + ' checked';
+    progBar.style.width = Math.round((currentIndex / targets.length) * 100) + '%';
+
+    if (currentIndex < targets.length) {
+      const delay = Math.floor(Math.random() * 1000) + 1400;
+      await sleep(delay);
+      processNext();
+    } else {
+      statusText.innerHTML = '<span style="color:#3fb950;">✅ Complete: ' + successCount + ' fetched' + (failCount ? ', ' + failCount + ' failed' : '') + '</span>';
+      showDoneActions();
+    }
+  }
+
+  toggleBtn.onclick = () => {
+    if (toggleBtn.disabled) return;
+    isPaused = !isPaused;
+    toggleBtn.innerText = isPaused ? '▶ Resume' : '⏸ Pause';
+    if (!isPaused) processNext();
+    else substatusText.innerText = 'Paused by user.';
+  };
+
+  stopBtn.onclick = () => {
+    isStopped = true;
+    isPaused = true;
+    statusText.innerText = '🛑 Stopped (' + successCount + ' fetched)';
+    showDoneActions();
+  };
+
+  closeBtn.onclick = () => {
+    isStopped = true;
+    isPaused = true;
+    panel.remove();
+  };
+
+  if (syncBtn) {
+    syncBtn.onclick = () => {
+      if (!syncToDashboard()) {
+        alert('Popup blocked! Allow popups for instagram.com or copy the Stats JSON.');
+      }
+    };
+  }
+
+  if (copyBtn) {
+    copyBtn.onclick = () => {
+      const jsonStr = JSON.stringify({ type: 'INSTA_STATS_PATCH', updates: updates }, null, 2);
+      navigator.clipboard.writeText(jsonStr).then(() => {
+        copyBtn.innerText = '✓ Copied Stats JSON!';
+        setTimeout(() => { copyBtn.innerText = '📋 Copy Stats JSON'; }, 2500);
+      }).catch(() => prompt('Copy stats JSON:', jsonStr));
+    };
+  }
+
+  if (targets.length === 0) {
+    statusText.innerText = '🔗 Live Stats Bridge Active';
+    substatusText.innerText = 'Click Sync below to link your dashboard tab.';
+    showDoneActions();
+  } else {
+    processNext();
+  }
+})();`;
+}
