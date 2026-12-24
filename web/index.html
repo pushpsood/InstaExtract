@@ -221,6 +221,7 @@
         <a href="#features" style="color:var(--text-muted); text-decoration:none; font-size:0.9rem;">Features</a>
         <a href="#comparison" style="color:var(--text-muted); text-decoration:none; font-size:0.9rem;">Comparison</a>
         <a href="#faq" style="color:var(--text-muted); text-decoration:none; font-size:0.9rem;">FAQ</a>
+        <a href="dashboard.html?tab=unfollowers" class="btn btn-secondary" title="Open Persistent Browser DB Unfollower Tracker">📉 Unfollower Tracker</a>
         <a href="dashboard.html" class="btn btn-secondary">📊 Sample Dashboard</a>
       </nav>
     </header>
@@ -586,9 +587,14 @@
           <div style="background:rgba(22,27,34,0.8); border:1px solid var(--border); border-radius:8px; padding:10px 14px; max-width:540px; margin:0 auto 18px; font-size:0.84rem; color:#8b949e; text-align:left;">
             🛡️ <strong>Notice:</strong> This demo displays @impushps's public sample network so you can test features without logging in. To audit your own account, use the <strong>"⚡ 1-Click Script"</strong> tab.
           </div>
-          <a href="dashboard.html?demo=true" class="btn" style="padding:12px 28px; font-size:1rem; background:var(--accent-gradient);">
-            Open Interactive Demo Dashboard ➔
-          </a>
+          <div style="display:flex; gap:12px; justify-content:center; flex-wrap:wrap;">
+            <a href="dashboard.html?demo=true" class="btn" style="padding:12px 28px; font-size:1rem; background:var(--accent-gradient);">
+              Open Interactive Demo Dashboard ➔
+            </a>
+            <a href="dashboard.html?demo=true&tab=unfollowers" class="btn btn-secondary" style="padding:12px 24px; font-size:1rem;">
+              📉 Demo Unfollower Tracker
+            </a>
+          </div>
         </div>
       </section>
 
@@ -655,6 +661,13 @@
             <h3>Mutual Friends</h3>
             <p>
               Accounts where both of you follow each other. Guaranteed safe list: InstaExtract excludes these from unfollow queues so you never remove friends.
+            </p>
+          </div>
+          <div class="feature-box">
+            <span class="feature-icon">📉</span>
+            <h3>Persistent Unfollower Tracker</h3>
+            <p>
+              Remembers your followers locally in Browser IndexedDB from your exact start date — differentiating active unfollows, blocks, soft-blocks, disabled/deleted accounts, and username changes.
             </p>
           </div>
           <div class="feature-box">
@@ -885,8 +898,8 @@
     </footer>
   </div>
 
-  <script src="auditor_bundle.js?v=2.4"></script>
-  <script src="app.js?v=2.4.2"></script>
+  <script src="auditor_bundle.js?v=2.5"></script>
+  <script src="app.js?v=2.5.0"></script>
   <script>
     // Detect mobile device
     if (isMobileDevice()) {

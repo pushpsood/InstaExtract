@@ -22,7 +22,7 @@
   <meta property="og:url" content="https://instaextract.in/dashboard.html">
   <meta property="og:type" content="website">
 
-  <link rel="stylesheet" href="style.css?v=2.4.0">
+  <link rel="stylesheet" href="style.css?v=2.5.0">
   <style>
     /* Dashboard specific layout enhancements */
     .dashboard-header {
@@ -471,6 +471,9 @@
       <button class="cat-btn" id="catFollowing" onclick="setCategory('following')" title="All accounts you follow (Mutual Friends + Don't Follow Back)">
         📤 All Following <span class="pill-count" id="countFollowing">0</span>
       </button>
+      <button class="cat-btn" id="catUnfollowers" onclick="setCategory('unfollowers')" title="Persistent Browser DB unfollower tracker: differentiates unfollows, blocks, soft-blocks, disabled accounts &amp; username changes">
+        📉 Unfollower Tracker <span class="pill-count" id="countUnfollowers">0</span>
+      </button>
     </div>
 
     <!-- Active Category Context Banner -->
@@ -590,6 +593,9 @@
 
     <!-- Grid -->
     <div class="grid" id="profileGrid"></div>
+
+    <!-- Unfollower Tracker Workspace (Browser IndexedDB) -->
+    <div id="trackerWorkspace" style="display:none;"></div>
 
     <!-- Dashboard Footer -->
     <footer class="site-footer" style="margin-top:40px; padding-top:20px; border-top:1px solid var(--border, #30363d); text-align:center;">
@@ -1046,12 +1052,150 @@
     </div>
   </div>
 
+  <!-- Live Unfollower Diagnosis Modal -->
+  <div id="trackerDiagnoseModal" class="modal-overlay" style="display:none;">
+    <div class="modal-card" style="max-width:580px; max-height:92vh; overflow-y:auto;">
+      <div class="modal-header">
+        <h2>🔬 Diagnose Missing Followers (<span id="tdModalCount">0</span>)</h2>
+        <button class="modal-close" onclick="InstaUnfollowerTracker.closeDiagnoseModal()">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div style="background:rgba(88,166,255,0.1); border:1px solid rgba(88,166,255,0.35); border-radius:8px; padding:12px 14px; margin-bottom:14px; font-size:0.85rem; color:#c9d1d9; line-height:1.5;">
+          <strong>How InstaExtract differentiates every variation:</strong>
+          <ul style="margin:6px 0 0 18px; line-height:1.55;">
+            <li><strong>💔 Unfollowed / ✂️ Soft-Blocked:</strong> Account loads from your session, but <code>followed_by</code> is false.</li>
+            <li><strong>⛔ Blocked You:</strong> Hidden (404) in your logged-in session while public check confirms profile exists.</li>
+            <li><strong>💤 Disabled / 🗑️ Deleted:</strong> Unavailable both in your logged-in session and publicly.</li>
+            <li><strong>🔄 Renamed:</strong> Same numeric Instagram ID (PK) resolves to a new <code>@username</code>.</li>
+          </ul>
+        </div>
+        <div id="tdModalPreview" style="max-height:120px; overflow-y:auto; background:#0d1117; border:1px solid var(--border); border-radius:6px; padding:8px 12px; font-family:monospace; font-size:0.8rem; margin-bottom:12px; color:#c9d1d9;"></div>
+        <button class="btn" id="tdCopyScriptBtn" style="background:var(--accent-gradient); width:100%; font-weight:700; padding:10px; justify-content:center; margin-bottom:10px;">
+          📋 Copy 1-Click Unfollower Diagnostic Script
+        </button>
+        <p style="font-size:0.8rem; color:#8b949e; margin-bottom:12px; line-height:1.45;">
+          Paste into DevTools Console on <a href="https://www.instagram.com" target="_blank" rel="noopener" style="color:#58a6ff;">instagram.com</a> (<kbd>Cmd+Opt+J</kbd> Chrome / <kbd>Cmd+Opt+C</kbd> Safari). It auto-syncs results back here, or you can paste the Diagnosis JSON below:
+        </p>
+        <textarea id="tdPasteJsonInput" rows="3" class="search-box" style="width:100%; font-family:monospace; font-size:0.78rem; margin-bottom:10px;" placeholder='Optional: paste {"type":"INSTA_DIAGNOSE_BATCH_PATCH","results":[...]}'></textarea>
+        <div style="display:flex; justify-content:space-between; gap:8px;">
+          <button class="btn btn-secondary" onclick="InstaUnfollowerTracker.closeDiagnoseModal()">Close</button>
+          <button class="btn" onclick="InstaUnfollowerTracker.applyPastedDiagnosisJson()">Apply Diagnosis JSON</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Incognito Verification & Manual Verdict Override Modal -->
+  <div id="trackerVerifyModal" class="modal-overlay" style="display:none;">
+    <div class="modal-card" style="max-width:560px; max-height:92vh; overflow-y:auto;">
+      <div class="modal-header">
+        <h2>🕵️ Verify / Classify <span id="tvModalUser" style="color:#58a6ff;">@user</span></h2>
+        <button class="modal-close" onclick="InstaUnfollowerTracker.closeVerifyPublicModal()">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div style="background:#0d1117; border:1px solid var(--border); border-radius:8px; padding:12px; margin-bottom:14px; font-size:0.84rem; color:#c9d1d9; line-height:1.5;">
+          <strong>Quick Incognito Test (100% Certainty when IG login-walls public checks):</strong><br>
+          1. Copy the profile link below and open it in a <strong>Private / Incognito</strong> browser tab:<br>
+          <div style="display:flex; gap:8px; margin:8px 0;">
+            <input type="text" id="tvProfileUrl" readonly class="search-box" style="flex:1; font-family:monospace; font-size:0.8rem;">
+            <button class="btn btn-secondary" onclick="InstaUnfollowerTracker.copyVerifyUrl()">📋 Copy URL</button>
+          </div>
+          2. If their profile page <strong>loads publicly</strong> → they <strong>⛔ Blocked You</strong>.<br>
+          3. If it says <strong>"Sorry, this page isn't available"</strong> → account is <strong>💤 Disabled / Deleted</strong>.
+        </div>
+        <label style="display:block; font-size:0.8rem; color:#8b949e; margin-bottom:6px;">Optional note:</label>
+        <input type="text" id="tvCustomNote" class="search-box" style="width:100%; margin-bottom:12px;" placeholder="e.g. Checked in incognito — profile still active">
+        <div class="ut-verdict-grid" style="margin-bottom:14px;">
+          <button class="btn btn-danger" onclick="InstaUnfollowerTracker.applyManualVerdict('blocked_you')">⛔ Blocked You</button>
+          <button class="btn btn-secondary" onclick="InstaUnfollowerTracker.applyManualVerdict('disabled_deactivated')">💤 Disabled / Deactivated</button>
+          <button class="btn btn-secondary" onclick="InstaUnfollowerTracker.applyManualVerdict('deleted_suspended')">🗑️ Deleted / Suspended</button>
+          <button class="btn btn-secondary" onclick="InstaUnfollowerTracker.applyManualVerdict('removed_and_unfollowed')">✂️ Soft-Blocked / Removed</button>
+          <button class="btn btn-secondary" onclick="InstaUnfollowerTracker.applyManualVerdict('unfollowed_mutual')">💔 Unfollowed (You Follow)</button>
+          <button class="btn btn-secondary" onclick="InstaUnfollowerTracker.applyManualVerdict('unfollowed_fan')">👋 Fan Unfollowed</button>
+        </div>
+        <div style="display:flex; justify-content:flex-end;">
+          <button class="btn btn-secondary" onclick="InstaUnfollowerTracker.closeVerifyPublicModal()">Cancel</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Snapshots History & A/B Comparison Modal -->
+  <div id="trackerSnapshotsModal" class="modal-overlay" style="display:none;">
+    <div class="modal-card" style="max-width:650px; max-height:92vh; overflow-y:auto;">
+      <div class="modal-header">
+        <h2>📸 Snapshots History &amp; A/B Compare</h2>
+        <button class="modal-close" onclick="InstaUnfollowerTracker.closeSnapshotsModal()">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div style="background:#0d1117; border:1px solid var(--border); border-radius:8px; padding:12px; margin-bottom:14px;">
+          <strong style="display:block; font-size:0.88rem; color:#58a6ff; margin-bottom:8px;">Compare Any Two Snapshots:</strong>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+            <select id="tsCompareA" class="sort-select" style="flex:1; min-width:180px;"></select>
+            <select id="tsCompareB" class="sort-select" style="flex:1; min-width:180px;"></select>
+            <button class="btn" onclick="InstaUnfollowerTracker.runSnapshotComparison()">Compare</button>
+          </div>
+          <div id="tsDiffOutput" style="background:#161b22; border:1px solid var(--border); border-radius:6px; padding:10px; font-size:0.82rem;"></div>
+        </div>
+
+        <div style="background:#0d1117; border:1px solid var(--border); border-radius:8px; padding:12px; margin-bottom:14px;">
+          <strong style="display:block; font-size:0.88rem; color:#f0f6fc; margin-bottom:6px;">📥 Import Historical / Additional Snapshot JSON:</strong>
+          <p style="font-size:0.8rem; color:#8b949e; margin-bottom:8px;">
+            Have a saved <code>instaextract_*.json</code> from an earlier date or today? Import it into Browser IndexedDB to compare!
+          </p>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <input type="datetime-local" id="tsHistoricalDate" class="sort-select" style="font-size:0.8rem;" title="Snapshot date (used if not embedded in JSON or filename)">
+            <input type="file" accept=".json" onchange="InstaUnfollowerTracker.importHistoricalSnapshotFile(event)" style="font-size:0.8rem;">
+          </div>
+        </div>
+
+        <strong style="display:block; font-size:0.88rem; color:#c9d1d9; margin-bottom:8px;">Saved Snapshots in Browser DB:</strong>
+        <div id="tsSnapshotsList" style="max-height:210px; overflow-y:auto; margin-bottom:12px;"></div>
+        <div style="display:flex; justify-content:flex-end;">
+          <button class="btn btn-secondary" onclick="InstaUnfollowerTracker.closeSnapshotsModal()">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Browser DB Backup / Restore Modal -->
+  <div id="trackerBackupModal" class="modal-overlay" style="display:none;">
+    <div class="modal-card" style="max-width:540px;">
+      <div class="modal-header">
+        <h2>💾 Browser DB Backup &amp; Management</h2>
+        <button class="modal-close" onclick="InstaUnfollowerTracker.closeBackupModal()">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p style="color:var(--text-muted); font-size:0.88rem; margin-bottom:14px; line-height:1.5;">
+          Your follower memory is stored locally in your browser's <strong>IndexedDB</strong>. Export a full backup JSON to archive your history or move it to another browser/device.
+        </p>
+        <div style="display:flex; flex-direction:column; gap:10px; margin-bottom:16px;">
+          <button class="btn" style="background:var(--accent-gradient); justify-content:center;" onclick="InstaUnfollowerTracker.exportTrackerBackupJson()">
+            💾 Export Full Tracker Memory (.json)
+          </button>
+          <div style="background:#0d1117; border:1px solid var(--border); border-radius:8px; padding:10px 12px;">
+            <strong style="display:block; font-size:0.84rem; margin-bottom:6px;">📥 Restore Tracker Backup (.json):</strong>
+            <input type="file" accept=".json" onchange="InstaUnfollowerTracker.importTrackerBackupFile(event)" style="font-size:0.82rem;">
+          </div>
+          <button class="btn btn-danger" style="justify-content:center;" onclick="InstaUnfollowerTracker.wipeActiveAccountHistory()">
+            🗑️ Clear Tracked History for This Account
+          </button>
+        </div>
+        <div style="display:flex; justify-content:flex-end;">
+          <button class="btn btn-secondary" onclick="InstaUnfollowerTracker.closeBackupModal()">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
 
   <!-- Scripts -->
-  <script src="auditor_bundle.js?v=2.4"></script>
+  <script src="auditor_bundle.js?v=2.5"></script>
   <script src="lib/qrcode.min.js"></script>
-  <script src="app.js?v=2.4.2"></script>
+  <script src="app.js?v=2.5.0"></script>
+  <script src="tracker_db.js?v=2.5.0"></script>
+  <script src="unfollower_tracker.js?v=2.5.0"></script>
   <script>
     let allUsers = [];
     let stats = { fans: 0, followers: 0, following: 0, mutuals: 0, notFollowingBack: 0 };
@@ -1072,14 +1216,73 @@
     let igBridgeWindow = null;
     let igBridgeConnected = false;
     const pendingStatsRequests = new Map();
+    const pendingDiagnoseRequests = new Map();
     const pendingBridgePings = new Map();
     const pendingBcStatsRequests = new Map();
+    const pendingBcDiagnoseRequests = new Map();
     const pendingBcBridgePings = new Map();
     const pendingStateSyncWaiters = [];
+    let lastImportedFileTimestamp = '';
     let statsModalTarget = { username: '', pk: '' };
     const statsChannel = (typeof BroadcastChannel !== 'undefined')
       ? new BroadcastChannel('instaextract_stats_channel')
       : null;
+
+    function initUnfollowerTrackerHooks() {
+      if (!window.InstaUnfollowerTracker) return;
+      window.InstaUnfollowerTracker.init({
+        getDashboardSelfUrl,
+        openProfile,
+        showToast,
+        pingLiveBridge: async () => {
+          const directCandidate = (igBridgeWindow && !igBridgeWindow.closed)
+            ? igBridgeWindow
+            : (window.opener && !window.opener.closed ? window.opener : null);
+          if (directCandidate) {
+            const verified = await pingDirectBridge(directCandidate, 600);
+            if (verified) return true;
+          }
+          return await pingBroadcastBridge(350);
+        },
+        sendDiagnoseViaBridge: async (username, pk) => {
+          const directCandidate = (igBridgeWindow && !igBridgeWindow.closed)
+            ? igBridgeWindow
+            : (window.opener && !window.opener.closed ? window.opener : null);
+          if (directCandidate) {
+            const verified = await pingDirectBridge(directCandidate, 600);
+            if (verified) {
+              return await requestDiagnoseViaDirectBridge(verified, username, pk, 15000);
+            }
+          }
+          if (await pingBroadcastBridge(350)) {
+            return await requestDiagnoseViaBroadcastBridge(username, pk, 16000);
+          }
+          throw new Error('No live Instagram bridge tab connected');
+        },
+        onSummaryChanged: (summary) => {
+          const el = document.getElementById('countUnfollowers');
+          if (el) el.innerText = summary ? (summary.lostTotal || 0) : 0;
+          if (document.getElementById('accountBanner')?.style.display === 'flex') {
+            renderAccountBanner();
+          }
+        },
+        openUnfollowModalForCustomTargets: (customTargets) => {
+          openUnfollowModal(customTargets);
+        }
+      });
+    }
+
+    async function syncTrackerWithDataset(dataset, opts = {}) {
+      if (!window.InstaUnfollowerTracker || !dataset || !Array.isArray(dataset.users)) return;
+      try {
+        await window.InstaUnfollowerTracker.onDatasetLoaded(dataset, opts);
+        if (currentCategory === 'unfollowers') {
+          window.InstaUnfollowerTracker.renderTrackerPanel();
+        }
+      } catch (err) {
+        console.warn('[InstaExtract] Tracker DB sync warning:', err);
+      }
+    }
 
     function pickValidCount(...vals) {
       for (const v of vals) {
@@ -1175,7 +1378,27 @@
             updatePillCounts();
             renderAccountBanner();
             renderCards();
+            syncTrackerWithDataset(d, { source: 'live_auditor', capturedAt: d.capturedAt, auditRunId: d.auditRunId });
             showToast(`🎉 Received ${allUsers.length} profiles for @${currentAccount.username}!`);
+          }
+          return;
+        }
+
+        if (msg.type === 'INSTA_DIAGNOSE_BATCH_PATCH' && Array.isArray(msg.results)) {
+          if (window.InstaUnfollowerTracker) {
+            window.InstaUnfollowerTracker.applyBatchDiagnosisResults(msg.accountKey || null, msg.results).then((cnt) => {
+              if (cnt > 0) showToast(`🔬 Applied live diagnosis for ${cnt} profile(s)!`);
+            });
+          }
+          if (statsChannel) {
+            try {
+              statsChannel.postMessage({
+                type: 'INSTA_DIAGNOSE_BATCH_PATCH',
+                senderTabId: dashboardTabId,
+                accountKey: msg.accountKey || null,
+                results: msg.results
+              });
+            } catch(e) {}
           }
           return;
         }
@@ -1216,6 +1439,15 @@
             pendingStatsRequests.delete(msg.requestId);
             resolveReq(msg);
           }
+          return;
+        }
+
+        if (msg.type === 'INSTA_DIAGNOSE_RESULT' && msg.requestId) {
+          if (pendingDiagnoseRequests.has(msg.requestId)) {
+            const resolveDiag = pendingDiagnoseRequests.get(msg.requestId);
+            pendingDiagnoseRequests.delete(msg.requestId);
+            resolveDiag(msg);
+          }
         }
       });
 
@@ -1228,6 +1460,15 @@
             const count = applyStatsPatchUpdates(msg.updates);
             if (count > 0) {
               showToast(`Synced live stats for ${count} profile(s) from Instagram!`);
+            }
+            return;
+          }
+
+          if (msg.type === 'INSTA_DIAGNOSE_BATCH_PATCH' && Array.isArray(msg.results)) {
+            if (window.InstaUnfollowerTracker) {
+              window.InstaUnfollowerTracker.applyBatchDiagnosisResults(msg.accountKey || null, msg.results).then((cnt) => {
+                if (cnt > 0) showToast(`🔬 Synced diagnosis for ${cnt} profile(s)!`);
+              });
             }
             return;
           }
@@ -1296,6 +1537,33 @@
             const resolveBcReq = pendingBcStatsRequests.get(msg.requestId);
             pendingBcStatsRequests.delete(msg.requestId);
             resolveBcReq(msg.result);
+            return;
+          }
+
+          if (msg.type === 'INSTA_BC_DIAGNOSE_MISSING_USER' && igBridgeWindow && !igBridgeWindow.closed && igBridgeConnected) {
+            try {
+              const res = await requestDiagnoseViaDirectBridge(igBridgeWindow, msg.username, msg.pk, 15000);
+              statsChannel.postMessage({
+                type: 'INSTA_BC_DIAGNOSE_RESULT',
+                senderTabId: dashboardTabId,
+                requestId: msg.requestId,
+                result: res
+              });
+            } catch(err) {
+              statsChannel.postMessage({
+                type: 'INSTA_BC_DIAGNOSE_RESULT',
+                senderTabId: dashboardTabId,
+                requestId: msg.requestId,
+                result: { success: false, error: err?.message || 'Bridge diagnose failed' }
+              });
+            }
+            return;
+          }
+
+          if (msg.type === 'INSTA_BC_DIAGNOSE_RESULT' && msg.requestId && pendingBcDiagnoseRequests.has(msg.requestId)) {
+            const resolveBcDiag = pendingBcDiagnoseRequests.get(msg.requestId);
+            pendingBcDiagnoseRequests.delete(msg.requestId);
+            resolveBcDiag(msg.result);
           }
         });
       }
@@ -1346,15 +1614,21 @@
       fans: "⭐ <strong>Fans (Not Followed Back):</strong> Showing accounts that <em>follow you</em>, but whom <em>you do not follow back</em>.",
       mutuals: "🤝 <strong>Mutual Friends:</strong> Accounts where <em>both you and they follow each other</em>.",
       followers: "📥 <strong>All Followers:</strong> Showing <em>everyone who follows you</em> — both Mutual Friends and Fans.",
-      following: "📤 <strong>All Following:</strong> Showing <em>everyone you follow</em> — both Mutual Friends and Non-followers."
+      following: "📤 <strong>All Following:</strong> Showing <em>everyone you follow</em> — both Mutual Friends and Non-followers.",
+      unfollowers: "📉 <strong>Unfollower Tracker (Local Browser DB):</strong> Stores follower memory locally in IndexedDB from your first audit date — differentiating <em>active unfollows</em>, <em>blocks</em>, <em>soft-blocks</em>, <em>disabled accounts</em>, and <em>username changes</em>."
     };
 
     async function initDashboard() {
       setupBridgeAndChannelListeners();
+      initUnfollowerTrackerHooks();
       syncMarkOnOpenUI();
       const params = new URLSearchParams(window.location.search);
       const isDemoExplicit = params.get('demo') === 'true';
       const sessionId = params.get('session');
+      const requestedTab = params.get('tab');
+      if (requestedTab === 'unfollowers') {
+        currentCategory = 'unfollowers';
+      }
 
       // Warm up live Instagram bridge if opened from instagram.com
       if (window.opener && !window.opener.closed) {
@@ -1366,20 +1640,26 @@
       // 1. If explicit ?demo=true requested, load sample demo
       if (isDemoExplicit) {
         await loadFallbackData();
+        await syncTrackerWithDataset({ account: currentAccount, stats, users: allUsers }, { source: 'demo_seed' });
         updatePillCounts();
         renderAccountBanner();
-        renderCards();
+        setCategory(currentCategory);
         showToast('Viewing verified sample demonstration for @impushps.');
         return;
       }
 
-      // 2. Check window.name cross-origin transport (from in-browser auditor or live stats sync)
+      // 2. Check window.name cross-origin transport (from in-browser auditor, live stats sync, or diagnosis patch)
       let pendingStatsPatch = null;
-      if (window.name && (window.name.startsWith('{') || window.name.includes('"users"') || window.name.includes('"updates"'))) {
+      let pendingDiagnosePatch = null;
+      if (window.name && (window.name.startsWith('{') || window.name.includes('"users"') || window.name.includes('"updates"') || window.name.includes('"results"'))) {
         try {
           const parsed = JSON.parse(window.name);
           if (parsed && parsed.type === 'INSTA_STATS_PATCH' && Array.isArray(parsed.updates)) {
             pendingStatsPatch = parsed.updates;
+            window.name = '';
+          } else if (parsed && parsed.type === 'INSTA_DIAGNOSE_BATCH_PATCH' && Array.isArray(parsed.results)) {
+            pendingDiagnosePatch = { accountKey: parsed.accountKey || null, results: parsed.results };
+            currentCategory = 'unfollowers';
             window.name = '';
           } else if (parsed && parsed.users && parsed.stats) {
             allUsers = parsed.users;
@@ -1392,9 +1672,10 @@
             sessionStorage.setItem('insta_dataset', window.name);
             sessionStorage.setItem('insta_user_dataset', window.name);
             window.name = ''; // Clear to prevent re-parsing on manual refresh
+            await syncTrackerWithDataset(parsed, { source: 'live_auditor', capturedAt: parsed.capturedAt, auditRunId: parsed.auditRunId });
             updatePillCounts();
             renderAccountBanner();
-            renderCards();
+            setCategory(currentCategory);
             showToast(`🎉 Imported ${allUsers.length} profiles for @${currentAccount.username}!`);
             return;
           }
@@ -1404,6 +1685,8 @@
       }
 
       // 3. Ephemeral cloud session (Method B Mobile Sync)
+      let isCloudLoaded = false;
+      let loadedCloudPayload = null;
       if (sessionId) {
         showToast('Loading ephemeral cloud session...');
         try {
@@ -1415,6 +1698,8 @@
             fullName: '',
             isSampleDemo: false
           };
+          isCloudLoaded = true;
+          loadedCloudPayload = cloudData;
           document.getElementById('mobileSyncBanner').style.display = 'flex';
           showToast(`Synced ${allUsers.length} profiles from cloud!`);
         } catch (err) {
@@ -1447,13 +1732,20 @@
               fullName: '',
               isSampleDemo: false
             };
+            await syncTrackerWithDataset(parsed, { source: 'session_restore', capturedAt: parsed.capturedAt, auditRunId: parsed.auditRunId, autoDiagnose: false });
             showToast(`Loaded ${allUsers.length} extracted profiles.`);
           } catch(e) {
             await loadFallbackData();
+            await syncTrackerWithDataset({ account: currentAccount, stats, users: allUsers }, { source: 'demo_seed' });
           }
         } else if (allUsers.length === 0) {
           await loadFallbackData();
+          await syncTrackerWithDataset({ account: currentAccount, stats, users: allUsers }, { source: 'demo_seed' });
         }
+      }
+
+      if (isCloudLoaded && loadedCloudPayload) {
+        await syncTrackerWithDataset(loadedCloudPayload, { isCloudSession: true });
       }
 
       if (pendingStatsPatch && pendingStatsPatch.length > 0) {
@@ -1472,9 +1764,26 @@
         }
       }
 
+      if (pendingDiagnosePatch && window.InstaUnfollowerTracker) {
+        const appliedDiag = await window.InstaUnfollowerTracker.applyBatchDiagnosisResults(pendingDiagnosePatch.accountKey, pendingDiagnosePatch.results);
+        if (statsChannel) {
+          try {
+            statsChannel.postMessage({
+              type: 'INSTA_DIAGNOSE_BATCH_PATCH',
+              senderTabId: dashboardTabId,
+              accountKey: pendingDiagnosePatch.accountKey,
+              results: pendingDiagnosePatch.results
+            });
+          } catch(e) {}
+        }
+        if (appliedDiag > 0) {
+          showToast(`🔬 Updated live classifications for ${appliedDiag} missing follower(s)!`);
+        }
+      }
+
       updatePillCounts();
       renderAccountBanner();
-      renderCards();
+      setCategory(currentCategory);
     }
 
     function renderAccountBanner() {
@@ -1502,6 +1811,10 @@
       }
 
       // 2. Render Main Account Banner
+      const trackerBannerHtml = (window.InstaUnfollowerTracker && typeof window.InstaUnfollowerTracker.getBannerTrackingHtml === 'function')
+        ? window.InstaUnfollowerTracker.getBannerTrackingHtml()
+        : '';
+
       banner.style.display = 'flex';
       if (isDemo) {
         banner.className = 'account-banner demo-mode-banner';
@@ -1517,6 +1830,7 @@
             <p class="account-consent-statement">
               📋 <strong>Owner Consent Notice:</strong> This interactive sample uses real follower analytics for <strong>@${escapeHtml(username)}</strong> (${escapeHtml(fullName)}), displayed with the account owner’s explicit written consent to demonstrate InstaExtract’s follower analytics, non-mutual detection, and mobile deep-linking capabilities.
             </p>
+            ${trackerBannerHtml}
             <div class="account-notice-callout">
               <span style="font-size:1.15rem; line-height:1; flex-shrink:0;">ℹ️</span>
               <div>
@@ -1550,8 +1864,9 @@
               Auditing Account: <span class="highlight-username">@${escapeHtml(username)}</span> ${fullName ? `<span class="highlight-fullname">(${escapeHtml(fullName)})</span>` : ''}
             </h2>
             <p class="account-consent-statement">
-              🔒 <strong>Your Authentic Instagram Data:</strong> Showing your real follower list. This audit is stored exclusively in your local browser session (<code>sessionStorage</code>) and is <em>never uploaded or saved to any external database</em>.
+              🔒 <strong>Your Authentic Instagram Data:</strong> Showing your real follower list. Active session is cached locally while follower tracking memory is persisted in your browser's <strong>IndexedDB</strong>.
             </p>
+            ${trackerBannerHtml}
           </div>
           <div class="account-banner-actions">
             <button class="btn btn-secondary" onclick="openRefreshModal()" style="font-weight:600; font-size:0.88rem; padding:9px 14px; white-space:nowrap;">
@@ -1568,12 +1883,13 @@
     async function loadSampleDemoMode() {
       showToast('Loading sample demonstration dataset for @impushps...');
       await loadFallbackData();
+      await syncTrackerWithDataset({ account: currentAccount, stats, users: allUsers }, { source: 'demo_seed' });
       updatePillCounts();
       renderAccountBanner();
-      renderCards();
+      setCategory(currentCategory);
     }
 
-    function restoreUserAudit() {
+    async function restoreUserAudit() {
       const userRaw = sessionStorage.getItem('insta_user_dataset');
       if (userRaw) {
         try {
@@ -1582,9 +1898,10 @@
           stats = parsed.stats || {};
           currentAccount = parsed.account || { username: 'Personal Account', isSampleDemo: false };
           sessionStorage.setItem('insta_dataset', userRaw);
+          await syncTrackerWithDataset(parsed, { source: 'session_restore', capturedAt: parsed.capturedAt, auditRunId: parsed.auditRunId, autoDiagnose: false });
           updatePillCounts();
           renderAccountBanner();
-          renderCards();
+          setCategory(currentCategory);
           showToast(`Restored live audit for @${currentAccount.username}`);
         } catch(e) {
           console.warn('Failed to restore user audit:', e);
@@ -1631,6 +1948,7 @@
     }
 
     function openImportModal() {
+      lastImportedFileTimestamp = '';
       document.getElementById('importModal').style.display = 'flex';
     }
     function closeImportModal() {
@@ -1639,13 +1957,19 @@
     function handleFileUpload(e) {
       const file = e.target.files[0];
       if (!file) return;
+      const tsMatch = file.name.match(/_(\d{13})\.json$/);
+      if (tsMatch && tsMatch[1]) {
+        lastImportedFileTimestamp = new Date(parseInt(tsMatch[1], 10)).toISOString();
+      } else if (file.lastModified) {
+        lastImportedFileTimestamp = new Date(file.lastModified).toISOString();
+      }
       const reader = new FileReader();
       reader.onload = function(evt) {
         document.getElementById('importJsonTextarea').value = evt.target.result;
       };
       reader.readAsText(file);
     }
-    function applyImportedJson() {
+    async function applyImportedJson() {
       const text = document.getElementById('importJsonTextarea').value.trim();
       if (!text) {
         alert('Please paste JSON or upload a file.');
@@ -1664,9 +1988,14 @@
           sessionStorage.setItem('insta_dataset', text);
           sessionStorage.setItem('insta_user_dataset', text);
           closeImportModal();
+          await syncTrackerWithDataset(parsed, {
+            source: 'json_import',
+            capturedAt: parsed.capturedAt || lastImportedFileTimestamp || new Date().toISOString(),
+            auditRunId: parsed.auditRunId || ('import_' + Date.now())
+          });
           updatePillCounts();
           renderAccountBanner();
-          renderCards();
+          setCategory(currentCategory);
           showToast(`🎉 Imported ${allUsers.length} profiles!`);
         } else {
           alert('Invalid format: JSON must contain "users" and "stats" properties.');
@@ -1711,12 +2040,29 @@
       if (cat === 'mutuals') document.getElementById('catMutuals').classList.add('active');
       if (cat === 'following') document.getElementById('catFollowing').classList.add('active');
       if (cat === 'followers') document.getElementById('catFollowers').classList.add('active');
+      if (cat === 'unfollowers') document.getElementById('catUnfollowers')?.classList.add('active');
 
       const descEl = document.getElementById('categoryDescBar');
       if (descEl && categoryDescriptions[cat]) {
         descEl.innerHTML = categoryDescriptions[cat];
       }
-      renderCards();
+
+      const isTracker = cat === 'unfollowers';
+      const quickBar = document.querySelector('.quick-review-bar');
+      const controlsPanel = document.querySelector('.controls-panel');
+      const profileGrid = document.getElementById('profileGrid');
+      const trackerWs = document.getElementById('trackerWorkspace');
+
+      if (quickBar) quickBar.style.display = isTracker ? 'none' : 'flex';
+      if (controlsPanel) controlsPanel.style.display = isTracker ? 'none' : 'flex';
+      if (profileGrid) profileGrid.style.display = isTracker ? 'none' : 'grid';
+      if (trackerWs) trackerWs.style.display = isTracker ? 'block' : 'none';
+
+      if (isTracker && window.InstaUnfollowerTracker) {
+        window.InstaUnfollowerTracker.renderTrackerPanel();
+      } else {
+        renderCards();
+      }
     }
 
     function toggleChip(chipName) {
@@ -2111,6 +2457,59 @@
       });
     }
 
+    function requestDiagnoseViaDirectBridge(bridgeWin, cleanUsername, pk, timeoutMs = 15000) {
+      const reqId = 'diag_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pendingDiagnoseRequests.delete(reqId);
+          reject(new Error('Bridge diagnose request timed out'));
+        }, timeoutMs);
+        pendingDiagnoseRequests.set(reqId, (res) => {
+          clearTimeout(timer);
+          resolve(res);
+        });
+        try {
+          bridgeWin.postMessage({
+            type: 'INSTA_DIAGNOSE_MISSING_USER',
+            requestId: reqId,
+            username: cleanUsername,
+            pk: pk || ''
+          }, '*');
+        } catch(e) {
+          clearTimeout(timer);
+          pendingDiagnoseRequests.delete(reqId);
+          reject(e);
+        }
+      });
+    }
+
+    function requestDiagnoseViaBroadcastBridge(cleanUsername, pk, timeoutMs = 16000) {
+      const reqId = 'bcdiag_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pendingBcDiagnoseRequests.delete(reqId);
+          reject(new Error('Broadcast diagnose request timed out'));
+        }, timeoutMs);
+        pendingBcDiagnoseRequests.set(reqId, (res) => {
+          clearTimeout(timer);
+          resolve(res);
+        });
+        try {
+          statsChannel.postMessage({
+            type: 'INSTA_BC_DIAGNOSE_MISSING_USER',
+            senderTabId: dashboardTabId,
+            requestId: reqId,
+            username: cleanUsername,
+            pk: pk || ''
+          });
+        } catch(e) {
+          clearTimeout(timer);
+          pendingBcDiagnoseRequests.delete(reqId);
+          reject(e);
+        }
+      });
+    }
+
     async function fetchLiveUserStats(username, btn) {
       const clean = String(username || '').replace(/^@+/, '').trim().toLowerCase();
       if (!clean) return;
@@ -2475,13 +2874,14 @@
       };
 
       try {
-        const dataset = { account: currentAccount, stats: stats, users: allUsers };
+        const dataset = { account: currentAccount, stats: stats, users: allUsers, capturedAt: new Date().toISOString(), auditRunId: 'sim_profile_' + Date.now() };
         sessionStorage.setItem('insta_dataset', JSON.stringify(dataset));
+        syncTrackerWithDataset(dataset, { source: 'simulated_profile', capturedAt: dataset.capturedAt, auditRunId: dataset.auditRunId, autoDiagnose: false });
       } catch(e) {}
 
       updatePillCounts();
       renderAccountBanner();
-      renderCards();
+      setCategory(currentCategory);
       showToast(`🎉 Generated audit for @${cleanUser}: ${notFol} don't follow back, ${fanCnt} fans!`);
     }
 
@@ -2780,10 +3180,15 @@
       btn.disabled = true;
 
       try {
+        const trackerSummary = (window.InstaUnfollowerTracker && typeof window.InstaUnfollowerTracker.buildMobileSyncSummary === 'function')
+          ? window.InstaUnfollowerTracker.buildMobileSyncSummary()
+          : null;
         const payload = {
+          account: currentAccount,
           stats: stats,
           users: allUsers,
-          reviewed: reviewed
+          reviewed: reviewed,
+          trackerSummary: trackerSummary
         };
 
         const sessionId = await syncSessionToCloud(payload);
@@ -2813,32 +3218,42 @@
     }
 
     // Unfollow Modal Logic
-    function openUnfollowModal() {
-      const notFollowing = allUsers.filter(u => u.followedByViewer && !u.followsViewer);
-      const targets = notFollowing.filter(u => !reviewed[u.username]);
-      const kept = notFollowing.filter(u => reviewed[u.username]);
+    let customUnfollowModalTargets = null;
 
-      document.getElementById('keepCountText').innerText = `${kept.length} accounts`;
+    function getActiveUnfollowQueueTargets() {
+      if (Array.isArray(customUnfollowModalTargets)) {
+        return customUnfollowModalTargets;
+      }
+      const notFollowing = allUsers.filter(u => u.followedByViewer && !u.followsViewer);
+      return notFollowing.filter(u => !reviewed[u.username]);
+    }
+
+    function openUnfollowModal(customTargets) {
+      customUnfollowModalTargets = Array.isArray(customTargets) ? customTargets : null;
+      const targets = getActiveUnfollowQueueTargets();
+      const notFollowing = allUsers.filter(u => u.followedByViewer && !u.followsViewer);
+      const kept = customUnfollowModalTargets ? [] : notFollowing.filter(u => reviewed[u.username]);
+
+      document.getElementById('keepCountText').innerText = customUnfollowModalTargets ? 'All mutuals & other accounts' : `${kept.length} accounts`;
       document.getElementById('unfollowCountText').innerText = `${targets.length} accounts`;
 
       const listDiv = document.getElementById('unfollowPreviewList');
       if (targets.length === 0) {
         listDiv.innerHTML = '<div style="color:var(--text-muted); text-align:center; padding:16px;">No targets queued! Every non-follower account is checked as "Reviewed / Kept".</div>';
       } else {
-        listDiv.innerHTML = targets.map((u, i) => `${i + 1}. @${u.username} (${u.fullName || 'no display name'})`).join('<br>');
+        listDiv.innerHTML = targets.map((u, i) => `${i + 1}. @${escapeHtml(u.username)} (${escapeHtml(u.fullName || 'no display name')})`).join('<br>');
       }
 
       document.getElementById('unfollowModal').style.display = 'flex';
     }
 
     function closeUnfollowModal() {
+      customUnfollowModalTargets = null;
       document.getElementById('unfollowModal').style.display = 'none';
     }
 
     function copyUnfollowList() {
-      const targets = allUsers
-        .filter(u => u.followedByViewer && !u.followsViewer && !reviewed[u.username])
-        .map(u => u.username);
+      const targets = getActiveUnfollowQueueTargets().map(u => u.username);
       if (targets.length === 0) {
         showToast('No targets in unfollow queue.');
         return;
@@ -2849,8 +3264,7 @@
     }
 
     function downloadUnfollowJson() {
-      const targets = allUsers
-        .filter(u => u.followedByViewer && !u.followsViewer && !reviewed[u.username])
+      const targets = getActiveUnfollowQueueTargets()
         .map(u => ({
           username: u.username,
           pk: u.pk,
@@ -2869,8 +3283,7 @@
     }
 
     function copyInBrowserScript() {
-      const targets = allUsers
-        .filter(u => u.followedByViewer && !u.followsViewer && !reviewed[u.username])
+      const targets = getActiveUnfollowQueueTargets()
         .map(u => ({
           username: u.username,
           pk: u.pk

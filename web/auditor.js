@@ -316,8 +316,11 @@
   // 4. Helper to fetch paginated friendships with Anti-Bot Pacing & Max 10k Limit
   async function fetchAll(type, userId, csrf, limit) {
     const users = [];
+    const deactivatedGroupUsers = [];
+    const seen = new Set();
     let maxId = '';
     let pageCount = 0;
+    let isComplete = true;
     const actualLimit = Math.min(Math.max(limit || 2500, 50), MAX_ALLOWED_LIMIT);
 
     while (users.length < actualLimit) {
@@ -368,6 +371,7 @@
         if (res.status === 400 && users.length > 0) {
           // If we already collected a good batch, don't fail the whole audit
           console.warn(`[InstaExtract] Page ${pageCount} ended with HTTP 400. Stopping fetch safely.`);
+          isComplete = false;
           break;
         }
 
@@ -378,6 +382,10 @@
       const list = data.users || [];
       for (const u of list) {
         if (users.length >= actualLimit) break;
+        const unameLower = (u.username || '').toLowerCase();
+        const key = u.pk ? `pk:${u.pk}` : `u:${unameLower}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
         const fCnt = pickValidCount(u.follower_count, u.followerCount, u.edge_followed_by?.count);
         const flCnt = pickValidCount(u.following_count, u.followingCount, u.edge_follow?.count);
         users.push({
@@ -394,12 +402,35 @@
         });
       }
 
+      // Capture deactivated/flagged group hints (e.g. Instagram's "Deactivated accounts" group)
+      if (type === 'followers' && Array.isArray(data.groups)) {
+        for (const g of data.groups) {
+          const gName = `${g.group || ''} ${g.title || ''} ${g.subtitle || ''}`.toLowerCase();
+          if (gName.includes('deactivat') || gName.includes('disabled')) {
+            for (const gu of (g.facepile || [])) {
+              if (gu && (gu.username || gu.pk)) {
+                deactivatedGroupUsers.push({
+                  pk: String(gu.pk || gu.id || ''),
+                  username: gu.username || '',
+                  fullName: gu.full_name || '',
+                  groupTitle: g.title || g.group || 'Deactivated'
+                });
+              }
+            }
+          }
+        }
+      }
+
       // Progress bar updates
       const pct = type === 'followers'
         ? Math.min(Math.round((users.length / actualLimit) * 45), 45)
         : 45 + Math.min(Math.round((users.length / actualLimit) * 45), 45);
       progressEl.style.width = pct + '%';
 
+      if (users.length >= actualLimit && data.next_max_id) {
+        isComplete = false;
+        break;
+      }
       if (!data.next_max_id || users.length >= actualLimit) break;
       maxId = data.next_max_id;
 
@@ -414,7 +445,7 @@
       }
     }
 
-    return users;
+    return { users, isComplete, deactivatedGroupUsers };
   }
 
   // 5. Main Execution Function
@@ -472,13 +503,15 @@
       substatusEl.innerText = `Safety limit: Up to ${targetLimit.toLocaleString()} accounts per list (Paced residential fetch)...`;
 
       // Fetch Followers
-      const followers = await fetchAll('followers', auditTarget.userId, csrf, targetLimit);
+      const followersRes = await fetchAll('followers', auditTarget.userId, csrf, targetLimit);
+      const followers = followersRes.users;
       progressEl.style.width = '48%';
       substatusEl.innerText = `Fetched ${followers.length} followers. Resting 3s before following list...`;
       await sleep(3000);
 
       // Fetch Following
-      const following = await fetchAll('following', auditTarget.userId, csrf, targetLimit);
+      const followingRes = await fetchAll('following', auditTarget.userId, csrf, targetLimit);
+      const following = followingRes.users;
       progressEl.style.width = '88%';
 
       // Relational Analysis
@@ -546,7 +579,13 @@
       const analyzedUsers = Array.from(uniqueUsers.values());
 
       const resultDataset = {
+        auditRunId: 'run_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8),
+        capturedAt: new Date().toISOString(),
+        isCompleteFollowers: followersRes.isComplete,
+        isCompleteFollowing: followingRes.isComplete,
+        deactivatedGroupUsers: followersRes.deactivatedGroupUsers || [],
         account: {
+          pk: String(auditTarget.userId || ''),
           username: activeUsername,
           fullName: auditTarget.fullName || '',
           profilePicUrl: auditTarget.profilePicUrl || '',
@@ -777,6 +816,215 @@
     return { success: false, status: lastStatus, error: 'Could not retrieve live stats from Instagram' };
   }
 
+  // 7. Live Missing-Follower Diagnostic Probe (Unfollowed vs Blocked vs Disabled vs Renamed)
+  async function diagnoseMissingUserLive(username, pk, csrf) {
+    const cleanUser = String(username || '').replace(/^@+/, '').trim().toLowerCase();
+    let resolvedPk = pk ? String(pk).trim() : '';
+    let resolvedUsername = cleanUser;
+
+    if (!cleanUser && !resolvedPk) {
+      return { success: false, error: 'Missing username and pk' };
+    }
+
+    const activeCsrf = csrf || getCsrfToken();
+    const headers = {
+      'x-ig-app-id': '936619743392459',
+      'x-asbd-id': '129477',
+      'x-requested-with': 'XMLHttpRequest'
+    };
+    if (activeCsrf) headers['x-csrftoken'] = activeCsrf;
+
+    let rateLimited = false;
+    let authError = false;
+    let authWebProfileStatus = 0;
+    let authWebProfileFound = false;
+    let authPkInfoStatus = 0;
+    let authPkInfoFound = false;
+    let friendshipStatus = null;
+    let topsearchFound = false;
+
+    // Step 1: Authenticated web_profile_info by username
+    if (cleanUser) {
+      try {
+        const res = await fetch(`/api/v1/users/web_profile_info/?username=${encodeURIComponent(cleanUser)}`, {
+          credentials: 'include',
+          headers
+        });
+        authWebProfileStatus = res.status;
+        if (res.status === 429) rateLimited = true;
+        else if (res.status === 401 || res.status === 403) authError = true;
+        else if (res.ok) {
+          const d = await safeParseIgJson(res);
+          const u = d?.data?.user || d?.user;
+          if (u && (u.id || u.pk || u.username)) {
+            authWebProfileFound = true;
+            if (u.id || u.pk) resolvedPk = String(u.id || u.pk);
+            if (u.username) resolvedUsername = String(u.username).toLowerCase();
+          }
+        }
+      } catch(e) {}
+    }
+
+    // Step 2: Authenticated PK info lookup (catches username changes even if old username returns 404)
+    if (resolvedPk && !rateLimited && !authError) {
+      try {
+        const infoRes = await fetch(`/api/v1/users/${encodeURIComponent(resolvedPk)}/info/`, {
+          credentials: 'include',
+          headers
+        });
+        authPkInfoStatus = infoRes.status;
+        if (infoRes.status === 429) rateLimited = true;
+        else if (infoRes.status === 401 || infoRes.status === 403) authError = true;
+        else if (infoRes.ok) {
+          const infoData = await safeParseIgJson(infoRes);
+          const u = infoData?.user || infoData?.data?.user;
+          if (u && (u.username || u.pk || u.id)) {
+            authPkInfoFound = true;
+            if (u.username) resolvedUsername = String(u.username).toLowerCase();
+          }
+        }
+      } catch(e) {}
+    }
+
+    // Step 3: Authenticated friendships/show/{pk}
+    if (resolvedPk && !rateLimited && !authError) {
+      try {
+        const fsRes = await fetch(`/api/v1/friendships/show/${encodeURIComponent(resolvedPk)}/`, {
+          credentials: 'include',
+          headers
+        });
+        if (fsRes.status === 429) rateLimited = true;
+        else if (fsRes.ok) {
+          const fsData = await safeParseIgJson(fsRes);
+          if (fsData && typeof fsData === 'object' && fsData.status !== 'fail') {
+            friendshipStatus = {
+              found: true,
+              following: !!fsData.following,
+              followed_by: !!fsData.followed_by,
+              blocking: !!fsData.blocking,
+              incoming_request: !!fsData.incoming_request,
+              outgoing_request: !!fsData.outgoing_request,
+              is_private: !!fsData.is_private
+            };
+          }
+        }
+      } catch(e) {}
+    }
+
+    // Step 4: Fallback topsearch if still not found
+    if (!authWebProfileFound && !authPkInfoFound && !(friendshipStatus && friendshipStatus.found) && cleanUser && !rateLimited && !authError) {
+      try {
+        const sRes = await fetch(`/api/v1/web/search/topsearch/?query=${encodeURIComponent(cleanUser)}`, {
+          credentials: 'include',
+          headers
+        });
+        if (sRes.status === 429) rateLimited = true;
+        else if (sRes.ok) {
+          const sData = await safeParseIgJson(sRes);
+          const hit = (sData.users || []).find(item =>
+            (item?.user?.username && item.user.username.toLowerCase() === cleanUser) ||
+            (resolvedPk && item?.user && String(item.user.pk || item.user.id || '') === resolvedPk)
+          );
+          if (hit?.user) {
+            topsearchFound = true;
+            if (hit.user.username) resolvedUsername = hit.user.username.toLowerCase();
+            if (!resolvedPk && (hit.user.pk || hit.user.id)) resolvedPk = String(hit.user.pk || hit.user.id);
+          }
+        }
+      } catch(e) {}
+    }
+
+    if (rateLimited) {
+      return { success: false, rateLimited: true, error: 'Rate limited by Instagram (HTTP 429)' };
+    }
+    if (authError) {
+      return { success: false, authError: true, error: 'Instagram session expired or unauthorized' };
+    }
+
+    // Step 5: Anonymous (logged-out) public existence check ONLY when authenticated lookup could not reach the profile!
+    let anonCheckStatus = 'skipped';
+    let anonCheckDetail = '';
+    const authFound = authWebProfileFound || authPkInfoFound || !!(friendshipStatus && friendshipStatus.found) || topsearchFound;
+
+    if (!authFound && cleanUser) {
+      try {
+        const anonApiRes = await fetch(`/api/v1/users/web_profile_info/?username=${encodeURIComponent(cleanUser)}`, {
+          credentials: 'omit',
+          headers: {
+            'x-ig-app-id': '936619743392459',
+            'x-requested-with': 'XMLHttpRequest'
+          }
+        });
+        if (anonApiRes.status === 429) {
+          anonCheckStatus = 'rate_limited';
+          anonCheckDetail = 'Public API rate limited (HTTP 429)';
+        } else if (anonApiRes.ok) {
+          const ad = await safeParseIgJson(anonApiRes);
+          if (ad?.data?.user) {
+            anonCheckStatus = 'exists';
+            anonCheckDetail = 'Unauthenticated public API returned active profile (200 OK)';
+          } else if (ad?.require_login) {
+            anonCheckStatus = 'login_wall';
+            anonCheckDetail = 'Public API requested login';
+          } else {
+            anonCheckStatus = 'not_found';
+            anonCheckDetail = 'Public API returned null user (account unavailable)';
+          }
+        } else if (anonApiRes.status === 404) {
+          anonCheckStatus = 'not_found';
+          anonCheckDetail = 'Public API returned HTTP 404 Not Found';
+        } else {
+          anonCheckStatus = 'login_wall';
+          anonCheckDetail = `Public API returned HTTP ${anonApiRes.status}`;
+        }
+      } catch(e) {
+        anonCheckStatus = 'error';
+      }
+
+      if (anonCheckStatus === 'login_wall' || anonCheckStatus === 'error') {
+        try {
+          const anonHtmlRes = await fetch(`/${encodeURIComponent(cleanUser)}/`, {
+            credentials: 'omit',
+            redirect: 'follow'
+          });
+          if (anonHtmlRes.url && anonHtmlRes.url.includes('/accounts/login')) {
+            anonCheckStatus = 'login_wall';
+            anonCheckDetail = 'Anonymous web request redirected to /accounts/login';
+          } else {
+            const html = await anonHtmlRes.text();
+            const lowerHtml = html.toLowerCase();
+            if (lowerHtml.includes("sorry, this page isn't available") || html.includes('PolarisErrorRoot') || (anonHtmlRes.status === 404 && !lowerHtml.includes('login'))) {
+              anonCheckStatus = 'not_found';
+              anonCheckDetail = 'Public profile HTML returned "Page isn\'t available" (404)';
+            } else if (html.includes(`(@${cleanUser})`) || lowerHtml.includes(`(@${cleanUser})`) || html.includes('"profile_id":') || html.includes('"edge_followed_by"')) {
+              anonCheckStatus = 'exists';
+              anonCheckDetail = 'Public profile HTML loaded profile metadata without login';
+            } else {
+              anonCheckStatus = 'login_wall';
+              anonCheckDetail = 'Public profile HTML showed login gate';
+            }
+          }
+        } catch(e) {}
+      }
+    }
+
+    return {
+      success: true,
+      username: cleanUser,
+      pk: resolvedPk,
+      resolvedUsername,
+      resolvedPk,
+      authWebProfileStatus,
+      authWebProfileFound,
+      authPkInfoStatus,
+      authPkInfoFound,
+      friendshipStatus,
+      topsearchFound,
+      anonCheckStatus,
+      anonCheckDetail
+    };
+  }
+
   if (window.__instaExtractBridgeHandler) {
     window.removeEventListener('message', window.__instaExtractBridgeHandler);
   }
@@ -805,6 +1053,22 @@
       try {
         event.source?.postMessage({
           type: 'INSTA_USER_STATS_RESULT',
+          requestId,
+          requestedUsername: username,
+          ...result
+        }, replyOrigin);
+      } catch(e) {}
+      return;
+    }
+
+    if (msg.type === 'INSTA_DIAGNOSE_MISSING_USER') {
+      const requestId = msg.requestId;
+      const username = String(msg.username || '').replace(/^@+/, '').trim().toLowerCase();
+      const pk = msg.pk ? String(msg.pk).trim() : '';
+      const result = await diagnoseMissingUserLive(username, pk, getCsrfToken());
+      try {
+        event.source?.postMessage({
+          type: 'INSTA_DIAGNOSE_RESULT',
           requestId,
           requestedUsername: username,
           ...result

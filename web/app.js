@@ -2456,3 +2456,477 @@ function generateLiveStatsScript(targets, options) {
   }
 })();`;
 }
+
+// Standalone in-browser Missing Follower Diagnostic Script (Unfollowed vs Blocked vs Disabled vs Renamed)
+function generateUnfollowerDiagnosisScript(targets, options) {
+  const opts = options || {};
+  const normalizedTargets = (targets || []).map(t => {
+    if (typeof t === 'string') return { username: t, pk: '' };
+    return {
+      username: String(t.username || ''),
+      pk: String(t.pk || '')
+    };
+  }).filter(t => t.username || t.pk);
+
+  const dashboardUrl = String(opts.dashboardUrl || 'https://instaextract.in/dashboard.html');
+  const accountKey = String(opts.accountKey || '');
+
+  return `(async function() {
+  const targets = ${JSON.stringify(normalizedTargets)};
+  const dashboardUrl = ${JSON.stringify(dashboardUrl)};
+  const accountKey = ${JSON.stringify(accountKey)};
+  let isPaused = false;
+  let isStopped = false;
+  let currentIndex = 0;
+  let doneCount = 0;
+  let blockedCount = 0;
+  let disabledCount = 0;
+  let unfollowedCount = 0;
+  const results = [];
+  const openedDashboardWindows = new Set();
+
+  if (!window.location.hostname.includes('instagram.com')) {
+    alert('Please switch to your active tab on https://www.instagram.com where you are logged in, then paste this script in DevTools console!');
+    return;
+  }
+
+  const old = document.getElementById('insta-diagnose-suite');
+  if (old) old.remove();
+
+  const panel = document.createElement('div');
+  panel.id = 'insta-diagnose-suite';
+  panel.style.cssText = 'position:fixed; bottom:24px; right:24px; z-index:2147483647; background:#161b22; color:#f0f6fc; border:1px solid #30363d; border-radius:14px; padding:18px; font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; width:405px; max-height:90vh; overflow-y:auto; box-shadow:0 16px 48px rgba(0,0,0,0.85); font-size:13px; line-height:1.5; box-sizing:border-box;';
+  panel.innerHTML = [
+    '<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">',
+      '<div style="display:flex; align-items:center; gap:8px;">',
+        '<span style="font-size:18px;">🔬</span>',
+        '<strong style="background:linear-gradient(45deg,#f09433,#dc2743,#58a6ff);-webkit-background-clip:text;-webkit-text-fill-color:transparent; font-size:1.1rem; font-weight:700;">InstaExtract Unfollower Classifier</strong>',
+      '</div>',
+      '<button id="ied-close-btn" style="background:none;border:none;color:#8b949e;cursor:pointer;font-size:1.4rem;line-height:1;padding:0;" title="Close">&times;</button>',
+    '</div>',
+    '<div style="font-size:0.84rem; color:#8b949e; margin-bottom:8px; display:flex; justify-content:space-between;">',
+      '<span>Queue: <strong>' + targets.length + '</strong> missing account(s)</span>',
+      '<span id="ied-counts" style="color:#58a6ff; font-weight:600;">0/' + targets.length + ' probed</span>',
+    '</div>',
+    '<div id="ied-status" style="font-size:0.88rem; font-weight:600; margin-bottom:2px; color:#58a6ff;">Diagnosing unfollows vs blocks vs disabled...</div>',
+    '<div id="ied-substatus" style="font-size:0.78rem; color:#8b949e; margin-bottom:8px;">Running authenticated + public checks from your residential IP...</div>',
+    '<div style="height:6px; background:#30363d; border-radius:3px; overflow:hidden; margin-bottom:10px;">',
+      '<div id="ied-prog-bar" style="height:100%; width:0%; background:linear-gradient(45deg,#e1306c,#58a6ff); transition:width 0.3s;"></div>',
+    '</div>',
+    '<div id="ied-log" style="height:130px; overflow-y:auto; background:#0d1117; border:1px solid #30363d; border-radius:6px; padding:6px 8px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:11px; color:#8b949e; margin-bottom:10px; line-height:1.45; word-break:break-word;"></div>',
+    '<div style="display:flex; gap:8px; margin-bottom:8px;">',
+      '<button id="ied-toggle-btn" style="flex:1; background:#21262d; color:#f0f6fc; border:1px solid #30363d; border-radius:6px; padding:7px; font-weight:600; cursor:pointer; font-size:12px;">⏸ Pause</button>',
+      '<button id="ied-stop-btn" style="background:#21262d; color:#ff7b72; border:1px solid #30363d; border-radius:6px; padding:7px 14px; cursor:pointer; font-size:12px;">Stop</button>',
+    '</div>',
+    '<div id="ied-actions" style="display:none; flex-direction:column; gap:6px;">',
+      '<button id="ied-sync-btn" style="width:100%; background:linear-gradient(45deg,#f09433,#dc2743,#bc1888); color:white; border:none; border-radius:7px; padding:9px; font-weight:700; cursor:pointer; font-size:12.5px;">🚀 Sync Results to Unfollower Tracker</button>',
+      '<button id="ied-copy-btn" style="width:100%; background:#21262d; color:#c9d1d9; border:1px solid #30363d; border-radius:6px; padding:7px; font-size:11.5px; cursor:pointer;">📋 Copy Diagnosis JSON</button>',
+    '</div>'
+  ].join('');
+  document.body.appendChild(panel);
+
+  const statusText = document.getElementById('ied-status');
+  const substatusText = document.getElementById('ied-substatus');
+  const countsText = document.getElementById('ied-counts');
+  const progBar = document.getElementById('ied-prog-bar');
+  const logBox = document.getElementById('ied-log');
+  const toggleBtn = document.getElementById('ied-toggle-btn');
+  const stopBtn = document.getElementById('ied-stop-btn');
+  const closeBtn = document.getElementById('ied-close-btn');
+  const actionsWrap = document.getElementById('ied-actions');
+  const syncBtn = document.getElementById('ied-sync-btn');
+  const copyBtn = document.getElementById('ied-copy-btn');
+
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+  function log(msg, color) {
+    if (!logBox) return;
+    const item = document.createElement('div');
+    if (color) item.style.color = color;
+    item.innerText = msg;
+    logBox.appendChild(item);
+    logBox.scrollTop = logBox.scrollHeight;
+  }
+
+  function stripAt(raw) {
+    let u = String(raw || '').trim();
+    while (u.startsWith('@')) u = u.slice(1);
+    return u.trim().toLowerCase();
+  }
+
+  function getCsrfToken() {
+    const parts = document.cookie.split(';');
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i].trim();
+      if (p.startsWith('csrftoken=')) return p.slice(10);
+    }
+    return '';
+  }
+
+  async function safeParseIgJson(res) {
+    let raw = await res.text();
+    if (raw && raw.startsWith('for (;;);')) raw = raw.substring(9).trim();
+    return JSON.parse(raw);
+  }
+
+  function isAllowedDashboardOrigin(origin, source) {
+    if (source && openedDashboardWindows.has(source)) return true;
+    if (!origin) return false;
+    if (origin === 'https://instaextract.in' || origin === 'https://www.instaextract.in') return true;
+    if (origin === 'http://localhost' || origin.startsWith('http://localhost:') || origin === 'http://127.0.0.1' || origin.startsWith('http://127.0.0.1:')) return true;
+    try {
+      const u = new URL(origin);
+      if (u.protocol === 'https:' && u.hostname.endsWith('.cloudfront.net')) return true;
+    } catch(e) {}
+    return false;
+  }
+
+  async function probeMissingUser(username, pk) {
+    const cleanUser = stripAt(username);
+    let resolvedPk = pk ? String(pk).trim() : '';
+    let resolvedUsername = cleanUser;
+    const csrf = getCsrfToken();
+    const headers = {
+      'x-ig-app-id': '936619743392459',
+      'x-asbd-id': '129477',
+      'x-requested-with': 'XMLHttpRequest'
+    };
+    if (csrf) headers['x-csrftoken'] = csrf;
+
+    let rateLimited = false;
+    let authError = false;
+    let authWebProfileStatus = 0;
+    let authWebProfileFound = false;
+    let authPkInfoStatus = 0;
+    let authPkInfoFound = false;
+    let friendshipStatus = null;
+    let topsearchFound = false;
+
+    if (cleanUser) {
+      try {
+        const res = await fetch('/api/v1/users/web_profile_info/?username=' + encodeURIComponent(cleanUser), {
+          credentials: 'include',
+          headers: headers
+        });
+        authWebProfileStatus = res.status;
+        if (res.status === 429) rateLimited = true;
+        else if (res.status === 401 || res.status === 403) authError = true;
+        else if (res.ok) {
+          const d = await safeParseIgJson(res);
+          const u = d && d.data && d.data.user ? d.data.user : (d && d.user ? d.user : null);
+          if (u && (u.id || u.pk || u.username)) {
+            authWebProfileFound = true;
+            if (u.id || u.pk) resolvedPk = String(u.id || u.pk);
+            if (u.username) resolvedUsername = String(u.username).toLowerCase();
+          }
+        }
+      } catch(e) {}
+    }
+
+    if (resolvedPk && !rateLimited && !authError) {
+      try {
+        const infoRes = await fetch('/api/v1/users/' + encodeURIComponent(resolvedPk) + '/info/', {
+          credentials: 'include',
+          headers: headers
+        });
+        authPkInfoStatus = infoRes.status;
+        if (infoRes.status === 429) rateLimited = true;
+        else if (infoRes.status === 401 || infoRes.status === 403) authError = true;
+        else if (infoRes.ok) {
+          const infoData = await safeParseIgJson(infoRes);
+          const u = infoData && infoData.user ? infoData.user : (infoData && infoData.data && infoData.data.user ? infoData.data.user : null);
+          if (u && (u.username || u.pk || u.id)) {
+            authPkInfoFound = true;
+            if (u.username) resolvedUsername = String(u.username).toLowerCase();
+          }
+        }
+      } catch(e) {}
+    }
+
+    if (resolvedPk && !rateLimited && !authError) {
+      try {
+        const fsRes = await fetch('/api/v1/friendships/show/' + encodeURIComponent(resolvedPk) + '/', {
+          credentials: 'include',
+          headers: headers
+        });
+        if (fsRes.status === 429) rateLimited = true;
+        else if (fsRes.ok) {
+          const fsData = await safeParseIgJson(fsRes);
+          if (fsData && typeof fsData === 'object' && fsData.status !== 'fail') {
+            friendshipStatus = {
+              found: true,
+              following: !!fsData.following,
+              followed_by: !!fsData.followed_by,
+              blocking: !!fsData.blocking,
+              incoming_request: !!fsData.incoming_request,
+              outgoing_request: !!fsData.outgoing_request,
+              is_private: !!fsData.is_private
+            };
+          }
+        }
+      } catch(e) {}
+    }
+
+    if (!authWebProfileFound && !authPkInfoFound && !(friendshipStatus && friendshipStatus.found) && cleanUser && !rateLimited && !authError) {
+      try {
+        const sRes = await fetch('/api/v1/web/search/topsearch/?query=' + encodeURIComponent(cleanUser), {
+          credentials: 'include',
+          headers: headers
+        });
+        if (sRes.status === 429) rateLimited = true;
+        else if (sRes.ok) {
+          const sData = await safeParseIgJson(sRes);
+          const hit = (sData.users || []).find(item =>
+            (item && item.user && item.user.username && item.user.username.toLowerCase() === cleanUser) ||
+            (resolvedPk && item && item.user && String(item.user.pk || item.user.id || '') === resolvedPk)
+          );
+          if (hit && hit.user) {
+            topsearchFound = true;
+            if (hit.user.username) resolvedUsername = hit.user.username.toLowerCase();
+            if (!resolvedPk && (hit.user.pk || hit.user.id)) resolvedPk = String(hit.user.pk || hit.user.id);
+          }
+        }
+      } catch(e) {}
+    }
+
+    if (rateLimited) return { success: false, rateLimited: true, error: 'Rate limited (HTTP 429)' };
+    if (authError) return { success: false, authError: true, error: 'Session unauthorized' };
+
+    let anonCheckStatus = 'skipped';
+    let anonCheckDetail = '';
+    const authFound = authWebProfileFound || authPkInfoFound || !!(friendshipStatus && friendshipStatus.found) || topsearchFound;
+
+    if (!authFound && cleanUser) {
+      try {
+        const anonApiRes = await fetch('/api/v1/users/web_profile_info/?username=' + encodeURIComponent(cleanUser), {
+          credentials: 'omit',
+          headers: {
+            'x-ig-app-id': '936619743392459',
+            'x-requested-with': 'XMLHttpRequest'
+          }
+        });
+        if (anonApiRes.status === 429) {
+          anonCheckStatus = 'rate_limited';
+        } else if (anonApiRes.ok) {
+          const ad = await safeParseIgJson(anonApiRes);
+          if (ad && ad.data && ad.data.user) {
+            anonCheckStatus = 'exists';
+            anonCheckDetail = 'Public API returned active profile (200 OK)';
+          } else if (ad && ad.require_login) {
+            anonCheckStatus = 'login_wall';
+          } else {
+            anonCheckStatus = 'not_found';
+            anonCheckDetail = 'Public API returned null user';
+          }
+        } else if (anonApiRes.status === 404) {
+          anonCheckStatus = 'not_found';
+          anonCheckDetail = 'Public API returned HTTP 404';
+        } else {
+          anonCheckStatus = 'login_wall';
+        }
+      } catch(e) {
+        anonCheckStatus = 'error';
+      }
+
+      if (anonCheckStatus === 'login_wall' || anonCheckStatus === 'error') {
+        try {
+          const anonHtmlRes = await fetch('/' + encodeURIComponent(cleanUser) + '/', {
+            credentials: 'omit',
+            redirect: 'follow'
+          });
+          if (anonHtmlRes.url && anonHtmlRes.url.indexOf('/accounts/login') !== -1) {
+            anonCheckStatus = 'login_wall';
+            anonCheckDetail = 'Anonymous web request hit login gate';
+          } else {
+            const html = await anonHtmlRes.text();
+            const lowerHtml = html.toLowerCase();
+            if (lowerHtml.indexOf("sorry, this page isn't available") !== -1 || html.indexOf('PolarisErrorRoot') !== -1 || (anonHtmlRes.status === 404 && lowerHtml.indexOf('login') === -1)) {
+              anonCheckStatus = 'not_found';
+              anonCheckDetail = 'Public profile HTML returned Page Not Found (404)';
+            } else if (lowerHtml.indexOf('(@' + cleanUser + ')') !== -1 || html.indexOf('"profile_id":') !== -1 || html.indexOf('"edge_followed_by"') !== -1) {
+              anonCheckStatus = 'exists';
+              anonCheckDetail = 'Public profile HTML loaded without login';
+            } else {
+              anonCheckStatus = 'login_wall';
+              anonCheckDetail = 'Public HTML showed login wall';
+            }
+          }
+        } catch(e) {}
+      }
+    }
+
+    return {
+      success: true,
+      username: cleanUser,
+      requestedUsername: cleanUser,
+      pk: resolvedPk,
+      resolvedUsername: resolvedUsername,
+      resolvedPk: resolvedPk,
+      authWebProfileStatus: authWebProfileStatus,
+      authWebProfileFound: authWebProfileFound,
+      authPkInfoStatus: authPkInfoStatus,
+      authPkInfoFound: authPkInfoFound,
+      friendshipStatus: friendshipStatus,
+      topsearchFound: topsearchFound,
+      anonCheckStatus: anonCheckStatus,
+      anonCheckDetail: anonCheckDetail
+    };
+  }
+
+  if (window.__instaExtractBridgeHandler) {
+    window.removeEventListener('message', window.__instaExtractBridgeHandler);
+  }
+  window.__instaExtractBridgeHandler = async function(event) {
+    const msg = event.data;
+    if (!msg || typeof msg !== 'object') return;
+    if (!isAllowedDashboardOrigin(event.origin, event.source)) return;
+    const replyOrigin = event.origin && event.origin !== 'null' ? event.origin : '*';
+
+    if (msg.type === 'INSTA_BRIDGE_PING') {
+      try { event.source && event.source.postMessage({ type: 'INSTA_BRIDGE_PONG', requestId: msg.requestId || null }, replyOrigin); } catch(e) {}
+      return;
+    }
+    if (msg.type === 'INSTA_DIAGNOSE_MISSING_USER') {
+      const r = await probeMissingUser(msg.username, msg.pk);
+      try {
+        event.source && event.source.postMessage({
+          type: 'INSTA_DIAGNOSE_RESULT',
+          requestId: msg.requestId,
+          requestedUsername: stripAt(msg.username),
+          ...r
+        }, replyOrigin);
+      } catch(e) {}
+    }
+  };
+  window.addEventListener('message', window.__instaExtractBridgeHandler);
+
+  function syncToDashboard() {
+    const patchPayload = { type: 'INSTA_DIAGNOSE_BATCH_PATCH', accountKey: accountKey, results: results };
+    const serialized = JSON.stringify(patchPayload);
+    let targetOrigin = 'https://instaextract.in';
+    try { targetOrigin = new URL(dashboardUrl).origin; } catch(e) {}
+    const win = window.open(dashboardUrl, '_blank');
+    if (win) {
+      openedDashboardWindows.add(win);
+      win.name = serialized;
+      let attempts = 0;
+      const timer = setInterval(() => {
+        attempts++;
+        try { win.postMessage(patchPayload, targetOrigin); } catch(e) {}
+        if (attempts >= 10) clearInterval(timer);
+      }, 450);
+      return true;
+    }
+    return false;
+  }
+
+  function showDoneActions() {
+    if (actionsWrap) actionsWrap.style.display = 'flex';
+    toggleBtn.disabled = true;
+    const autoSynced = results.length > 0 ? syncToDashboard() : false;
+    if (autoSynced) {
+      substatusText.innerText = 'Synced ' + results.length + ' diagnosis result(s) to dashboard!';
+    } else if (results.length > 0) {
+      substatusText.innerText = 'Click "Sync Results to Unfollower Tracker" below.';
+    }
+  }
+
+  async function processNext() {
+    if (isPaused || isStopped || currentIndex >= targets.length) return;
+    const t = targets[currentIndex];
+    const clean = stripAt(t.username);
+    statusText.innerText = 'Probing @' + (clean || t.pk) + ' (' + (currentIndex + 1) + '/' + targets.length + ')...';
+    substatusText.innerText = 'Checking authenticated + anonymous profile reachability...';
+
+    let res = await probeMissingUser(clean, t.pk);
+    if (res && res.rateLimited) {
+      statusText.innerHTML = '<span style="color:#ff7b72;">⚠️ Rate Limit Cooldown (35s)...</span>';
+      log('⚠️ HTTP 429 for @' + clean + '. Cooling down 35s...', '#ff7b72');
+      await sleep(35000);
+      if (isPaused || isStopped) return;
+      res = await probeMissingUser(clean, t.pk);
+    }
+
+    if (res && res.success) {
+      doneCount++;
+      results.push(res);
+      const authActive = res.authWebProfileFound || res.authPkInfoFound || (res.friendshipStatus && res.friendshipStatus.found) || res.topsearchFound;
+      if (authActive) {
+        unfollowedCount++;
+        const renameNote = (res.resolvedUsername && clean && res.resolvedUsername !== clean) ? ' (renamed -> @' + res.resolvedUsername + ')' : '';
+        log('💔 @' + clean + ': Active profile' + renameNote + ' -> Unfollowed / Soft-Blocked', '#ff7b72');
+      } else if (res.anonCheckStatus === 'exists') {
+        blockedCount++;
+        log('⛔ @' + clean + ': Hidden from you, exists publicly -> BLOCKED YOU', '#f85149');
+      } else if (res.anonCheckStatus === 'not_found') {
+        disabledCount++;
+        log('💤 @' + clean + ': Unavailable everywhere -> DISABLED / DELETED', '#a371f7');
+      } else {
+        log('🕵️ @' + clean + ': Hidden from you; public check login-walled -> Verify incognito', '#e3b341');
+      }
+    } else {
+      log('✗ @' + clean + ': ' + ((res && res.error) || 'Probe failed'), '#ff7b72');
+    }
+
+    currentIndex++;
+    countsText.innerText = currentIndex + '/' + targets.length + ' probed';
+    progBar.style.width = Math.round((currentIndex / targets.length) * 100) + '%';
+
+    if (currentIndex < targets.length) {
+      const delay = Math.floor(Math.random() * 900) + 1300;
+      await sleep(delay);
+      processNext();
+    } else {
+      statusText.innerHTML = '<span style="color:#3fb950;">✅ Complete: ' + doneCount + ' diagnosed</span>';
+      showDoneActions();
+    }
+  }
+
+  toggleBtn.onclick = () => {
+    if (toggleBtn.disabled) return;
+    isPaused = !isPaused;
+    toggleBtn.innerText = isPaused ? '▶ Resume' : '⏸ Pause';
+    if (!isPaused) processNext();
+    else substatusText.innerText = 'Paused by user.';
+  };
+
+  stopBtn.onclick = () => {
+    isStopped = true;
+    isPaused = true;
+    statusText.innerText = '🛑 Stopped (' + doneCount + ' diagnosed)';
+    showDoneActions();
+  };
+
+  closeBtn.onclick = () => {
+    isStopped = true;
+    isPaused = true;
+    panel.remove();
+  };
+
+  if (syncBtn) {
+    syncBtn.onclick = () => {
+      if (!syncToDashboard()) {
+        alert('Popup blocked! Allow popups for instagram.com or copy the Diagnosis JSON.');
+      }
+    };
+  }
+
+  if (copyBtn) {
+    copyBtn.onclick = () => {
+      const jsonStr = JSON.stringify({ type: 'INSTA_DIAGNOSE_BATCH_PATCH', accountKey: accountKey, results: results }, null, 2);
+      navigator.clipboard.writeText(jsonStr).then(() => {
+        copyBtn.innerText = '✓ Copied Diagnosis JSON!';
+        setTimeout(() => { copyBtn.innerText = '📋 Copy Diagnosis JSON'; }, 2500);
+      }).catch(() => prompt('Copy diagnosis JSON:', jsonStr));
+    };
+  }
+
+  if (targets.length === 0) {
+    statusText.innerText = '🔗 Live Classifier Bridge Active';
+    substatusText.innerText = 'Click Sync below to connect to your dashboard.';
+    showDoneActions();
+  } else {
+    processNext();
+  }
+})();`;
+}
